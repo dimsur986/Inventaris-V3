@@ -22,7 +22,7 @@
   <div id="loginScreen" class="login-wrapper">
     <div class="login-card">
       <div class="login-brand"><img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" class="login-logo" width="193" height="68" /></div>
-      <div class="brand-badge">INSTALASI ANESTESI & TERAPI INTENSIF • RSUA</div>
+      <div class="brand-badge">INSTALASI ANESTESI • RSUA</div>
       <h1>AAMS RSUA</h1>
       <p class="subtitle">Anesthesia Asset Management System</p>
       <form id="loginForm">
@@ -55,7 +55,7 @@
       <div class="sidebar-header">
         <div class="sidebar-logo"><img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" width="131" height="46" /></div>
         <div class="logo-title">AAMS <span>RSUA</span></div>
-        <div class="logo-sub">Instalasi Anestesi &amp; Terapi Intensif</div>
+        <div class="logo-sub">Instalasi Anestesi</div>
       </div>
       <nav class="nav-menu">
         <div class="nav-group"><div class="nav-group-title">Utama</div><button class="nav-item active" data-tab="dashboard"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z"/></svg><span class="nav-label">Dashboard</span></button><button class="nav-item" data-tab="reports"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9zM14 3v6h6M8 13h8M8 17h8"/></svg><span class="nav-label">Laporan &amp; Export</span></button></div>
@@ -92,7 +92,7 @@
       <div class="print-header">
         <img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" width="159" height="56" />
         <div>
-          <strong>Instalasi Anestesi &amp; Terapi Intensif</strong>
+          <strong>Instalasi Anestesi</strong>
           <span>AAMS RSUA — Anesthesia Asset Management System</span>
         </div>
       </div>
@@ -329,13 +329,14 @@
       <section id="tab-reports" class="tab-panel hidden">
         <div class="card">
           <h3>Pusat Unduhan Laporan AAMS RSUA</h3>
-          <p class="text-muted">Ekspor data aktual ke format Microsoft Excel (.xlsx) atau cetak laporan resmi.</p>
+          <p class="text-muted">Ekspor laporan mengikuti desain template Google Sheet ke format Excel (.xlsx) atau PDF resmi, maupun cetak langsung dari browser.</p>
           <div class="report-buttons">
-            <button class="btn btn-primary" onclick="exportToExcel('ASSETS', 'Laporan_Seluruh_Inventaris_RSUA')">Export Excel: Seluruh Inventaris</button>
-            <button class="btn btn-primary" onclick="exportToExcel('CALIBRATION', 'Laporan_Kalibrasi_RSUA')">Export Excel: Monitoring Kalibrasi</button>
-            <button class="btn btn-primary" onclick="exportToExcel('MAINTENANCE', 'Laporan_Maintenance_RSUA')">Export Excel: Maintenance</button>
-            <button class="btn btn-primary" onclick="exportToExcel('REQUIREMENTS', 'Laporan_Kebutuhan_Alat_RSUA')">Export Excel: Kekurangan Alat</button>
-            <button class="btn btn-secondary" onclick="window.print()">Cetak / Simpan PDF (Print Preview)</button>
+            <button class="btn btn-primary" onclick="exportSheetReport('ASSETS', 'xlsx', 'Laporan_Seluruh_Inventaris_RSUA')">Export Excel (Sheet): Seluruh Inventaris</button>
+            <button class="btn btn-primary" onclick="exportSheetReport('CALIBRATION', 'xlsx', 'Laporan_Kalibrasi_RSUA')">Export Excel (Sheet): Monitoring Kalibrasi</button>
+            <button class="btn btn-primary" onclick="exportSheetReport('MAINTENANCE', 'xlsx', 'Laporan_Maintenance_RSUA')">Export Excel (Sheet): Maintenance</button>
+            <button class="btn btn-primary" onclick="exportSheetReport('REQUIREMENTS', 'xlsx', 'Laporan_Kebutuhan_Alat_RSUA')">Export Excel (Sheet): Kekurangan Alat</button>
+            <button class="btn btn-secondary" onclick="exportSheetReport('ASSETS', 'pdf', 'Laporan_Seluruh_Inventaris_RSUA')">Export PDF (Sheet): Inventaris</button>
+            <button class="btn btn-secondary" onclick="window.print()">Cetak Browser (Print Preview)</button>
           </div>
         </div>
       </section>
