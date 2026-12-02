@@ -644,7 +644,7 @@ async function renderPublicQrPage(assetId) {
     }
     const a = res.asset;
     box.innerHTML = `
-      <img src="logo-rsua.png" alt="UNAIR Rumah Sakit" class="public-qr-logo" />
+      <img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" class="public-qr-logo" width="137" height="48" />
       <div class="brand-badge">AAMS RSUA • IDENTITAS ALAT MEDIS</div>
       <h2 style="color:var(--navy); margin-bottom:4px;">${a.nama_alat}</h2>
       <p style="font-family:monospace; color:var(--text-muted); margin-bottom:16px;">${a.nomor_inventaris} (${a.asset_id})</p>
