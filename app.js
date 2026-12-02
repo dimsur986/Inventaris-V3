@@ -3,7 +3,7 @@
  * Frontend Controller
  */
 
-const GAS_WEBAPP_URL = 'GANTI_DENGAN_URL_WEB_APP_GOOGLE_APPS_SCRIPT_ANDA';
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbxJQtN9hzNcwlOncMatMuVlidJylZC1RIv2-JjhB94JkSGxM7tf_cjje5K9y0-Zc3Yw4g/exec';
 
 let STATE = {
   token: localStorage.getItem('aams_token') || '',
