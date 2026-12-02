@@ -1243,6 +1243,7 @@ function renderUsersTable() {
       <td>
         <button class="btn btn-secondary btn-sm" onclick="openResetPasswordModal('${esc(u.user_id)}')">Reset Password</button>
         ${isSelf ? '' : `<button class="btn ${active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleUserStatus('${esc(u.user_id)}', ${active ? 'false' : 'true'})">${active ? 'Nonaktifkan' : 'Aktifkan'}</button>`}
+        ${isSelf ? '' : `<button class="btn btn-danger btn-sm" onclick="removeUserAccount('${esc(u.user_id)}')">Hapus</button>`}
       </td>
     </tr>`;
   }).join('') : '<tr><td colspan="6" class="empty-row">Tidak ada user yang cocok.</td></tr>';
@@ -1301,6 +1302,28 @@ function openResetPasswordModal(userId) {
   });
 }
 
+async function removeUserAccount(userId) {
+  if (!isAdmin()) return showToast('Hanya administrator yang dapat menghapus akun.', 'error');
+  const u = STATE.data.users.find(x => x.user_id === userId);
+  if (!u) return;
+  const typed = prompt(
+    `HAPUS PERMANEN akun ${u.nama_lengkap} (${u.username})?\n\n` +
+    `Tindakan ini tidak dapat dibatalkan. Bila hanya ingin menutup akses, gunakan tombol "Nonaktifkan".\n\n` +
+    `Ketik username "${u.username}" untuk mengonfirmasi:`
+  );
+  if (typed === null) return;
+  if (String(typed).trim().toLowerCase() !== String(u.username).trim().toLowerCase()) {
+    return showToast('Username konfirmasi tidak sesuai. Akun tidak dihapus.', 'warning');
+  }
+  try {
+    const res = await apiCall('removeUser', { data: { user_id: userId, confirm_username: String(typed).trim() } });
+    notify(res);
+    if (res.success) loadAllData();
+  } catch (err) {
+    showToast('Tidak dapat terhubung ke server.', 'error');
+  }
+}
+
 async function toggleUserStatus(userId, activate) {
   const u = STATE.data.users.find(x => x.user_id === userId);
   if (!u) return;
@@ -1320,34 +1343,92 @@ async function toggleUserStatus(userId, activate) {
 // ==========================================
 
 const EXPORT_MAP = { ASSETS: 'assets', CALIBRATION: 'calibrations', MAINTENANCE: 'maintenances', REQUIREMENTS: 'requirements' };
+const EXPORT_HIDDEN_COLS = ['public_token'];   // token rahasia QR tidak ikut diekspor
 
-function exportSheetReport(sheetName, fmt, filename) {
-  const rows = (STATE.data[EXPORT_MAP[sheetName]] || []).map(r => {
-    const o = Object.assign({}, r);
-    delete o.public_token;   // token rahasia QR tidak ikut diekspor
-    return o;
+// Ambil isi sheet apa adanya dari server (urutan kolom & seluruh baris sama dengan Google Sheet).
+// Bila server tidak bisa dihubungi, pakai data yang sudah dimuat di aplikasi.
+async function fetchExportTable(sheetName) {
+  try {
+    const res = await apiCall('getExportData', { data: { sheet: sheetName } });
+    if (res && res.success && res.data && res.data.headers.length) return res.data;
+  } catch (err) { /* fallback di bawah */ }
+  const objs = STATE.data[EXPORT_MAP[sheetName]] || [];
+  if (!objs.length) return null;
+  const headers = Object.keys(objs[0]).filter(h => EXPORT_HIDDEN_COLS.indexOf(h) === -1);
+  return { sheet: sheetName, headers, rows: objs.map(o => headers.map(h => (o[h] === undefined || o[h] === null) ? '' : o[h])) };
+}
+
+const EXPORT_DATE_HEADER = /^(tanggal_|tgl_|jadwal_)|_at$|^last_login$/i;
+
+// Ubah teks yyyy-MM-dd (atau yyyy-MM-dd HH:mm[:ss]) menjadi nomor seri tanggal Excel.
+function excelDateSerial(str) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(String(str).trim());
+  if (!m) return null;
+  const days = (Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 86400000;
+  const hasTime = m[4] !== undefined;
+  const frac = hasTime ? (+m[4] * 3600 + +m[5] * 60 + (+m[6] || 0)) / 86400 : 0;
+  return { serial: days + frac, fmt: hasTime ? 'yyyy-mm-dd hh:mm:ss' : 'yyyy-mm-dd' };
+}
+
+function buildExportSheet(table) {
+  const { headers, rows } = table;
+  const ws = {};
+  const widths = headers.map(h => String(h).length);
+
+  headers.forEach((h, c) => { ws[XLSX.utils.encode_cell({ r: 0, c })] = { t: 's', v: String(h) }; });
+
+  rows.forEach((row, r) => {
+    headers.forEach((h, c) => {
+      let v = row[c];
+      if (v === undefined || v === null || v === '') return;       // sel kosong tetap kosong
+      const ref = XLSX.utils.encode_cell({ r: r + 1, c });
+      let len;
+      if (typeof v === 'number') {
+        ws[ref] = { t: 'n', v };
+        len = String(v).length;
+      } else if (typeof v === 'boolean') {
+        ws[ref] = { t: 'b', v };
+        len = 5;
+      } else {
+        v = String(v);
+        const d = EXPORT_DATE_HEADER.test(h) ? excelDateSerial(v) : null;
+        if (d) { ws[ref] = { t: 'n', v: d.serial, z: d.fmt }; len = d.fmt.length; }
+        else { ws[ref] = { t: 's', v }; len = Math.min(v.length, 60); }   // teks tetap teks (ID, NIP, no. seri)
+      }
+      if (len > widths[c]) widths[c] = len;
+    });
   });
-  if (!rows.length) return showToast('Tidak ada data untuk diekspor. Muat ulang data terlebih dahulu.', 'warning');
+
+  ws['!ref'] = XLSX.utils.encode_range({ r: 0, c: 0 }, { r: rows.length, c: Math.max(headers.length - 1, 0) });
+  ws['!cols'] = widths.map(w => ({ wch: Math.min(Math.max(w + 2, 8), 50) }));
+  ws['!autofilter'] = { ref: ws['!ref'] };
+  return ws;
+}
+
+async function exportSheetReport(sheetName, fmt, filename) {
+  showToast('Menyiapkan data export...', 'warning', 1500);
+  const table = await fetchExportTable(sheetName);
+  if (!table || !table.rows.length) return showToast('Tidak ada data untuk diekspor. Muat ulang data terlebih dahulu.', 'warning');
   const stamp = todayIso();
 
   if (fmt === 'xlsx') {
     if (typeof XLSX === 'undefined') return showToast('Library Excel belum termuat. Periksa koneksi internet.', 'error');
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), sheetName.slice(0, 31));
+    XLSX.utils.book_append_sheet(wb, buildExportSheet(table), (table.sheet || sheetName).slice(0, 31));
     XLSX.writeFile(wb, `${filename}_${stamp}.xlsx`);
     return;
   }
 
-  const cols = Object.keys(rows[0]);
   const w = window.open('', '_blank');
   if (!w) return showToast('Pop-up diblokir browser. Izinkan pop-up untuk mengekspor PDF.', 'warning');
   w.document.write(`<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>${esc(filename)}</title>
     <style>body{font-family:Segoe UI,Arial,sans-serif;font-size:10px;margin:16px}h2{color:#0B3C6B;margin:0 0 4px}p{margin:0 0 12px;color:#555}
     table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top}th{background:#E6F1FB}
+    thead{display:table-header-group}tr{page-break-inside:avoid}
     @page{size:A4 landscape;margin:10mm}</style></head><body>
     <h2>${esc(filename.replace(/_/g, ' '))}</h2><p>AAMS RSUA — Instalasi Anestesi • Dicetak ${esc(stamp)}</p>
-    <table><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${esc(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></body></html>`);
+    <table><thead><tr>${table.headers.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+    <tbody>${table.rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></body></html>`);
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 400);
