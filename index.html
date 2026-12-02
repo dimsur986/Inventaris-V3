@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="apple-touch-icon" href="logo-icon.png" />
   <meta name="theme-color" content="#082B4D" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
   <!-- Library QR Code Generator & Camera Scanner -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -62,7 +62,7 @@
         <div class="nav-group"><div class="nav-group-title">Manajemen aset</div><button class="nav-item" data-tab="assets"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5zM3 8l9 5 9-5M12 13v8"/></svg><span class="nav-label">Master Inventaris</span></button><button class="nav-item" data-tab="locations"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6-7-11a7 7 0 0114 0c0 5-7 11-7 11zM12 7a3 3 0 100 6 3 3 0 000-6z"/></svg><span class="nav-label">Lokasi &amp; Ruangan</span></button><button class="nav-item" data-tab="qrcode"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM20 14v7h-3"/></svg><span class="nav-label">QR Code &amp; Scan</span></button><button class="nav-item" data-tab="requirements"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8M20 12v7a2 2 0 01-2 2H6a2 2 0 01-2-2V5a2 2 0 012-2h9"/></svg><span class="nav-label">Kebutuhan Alat</span></button></div>
         <div class="nav-group"><div class="nav-group-title">Operasional &amp; lapangan</div><button class="nav-item" data-tab="transfers"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg><span class="nav-label">Mutasi Alat</span></button><button class="nav-item" data-tab="loans"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v4H9zM6 5H5a2 2 0 00-2 2v13a2 2 0 002 2h14a2 2 0 002-2V7a2 2 0 00-2-2h-1"/></svg><span class="nav-label">Peminjaman</span></button><button class="nav-item" data-tab="usage"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span class="nav-label">Riwayat Penggunaan</span></button></div>
         <div class="nav-group"><div class="nav-group-title">Perawatan &amp; kepatuhan</div><button class="nav-item" data-tab="calibration"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.1V12a10 10 0 11-5.9-9.1M22 4L12 14l-3-3"/></svg><span class="nav-label">Monitoring Kalibrasi</span></button><button class="nav-item" data-tab="maintenance"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.5-.7-.7-2.5z"/></svg><span class="nav-label">Maintenance</span></button></div>
-        <div class="nav-group hidden" id="navGroupAdmin"><div class="nav-group-title">Administrasi</div><button class="nav-item" data-tab="users"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg><span class="nav-label">Manajemen User</span></button></div>
+        <div class="nav-group hidden" id="navGroupAdmin"><div class="nav-group-title">Administrasi</div><button class="nav-item" data-tab="users"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg><span class="nav-label">Manajemen User</span></button><button class="nav-item" data-tab="locadmin"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6.2 7-11a7 7 0 10-14 0c0 4.8 7 11 7 11zM12 12a2 2 0 100-4 2 2 0 000 4z"/></svg><span class="nav-label">Manajemen Lokasi</span></button></div>
       </nav>
       <div class="sidebar-footer">
         <div class="user-info">
@@ -361,6 +361,28 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB 13: MANAJEMEN LOKASI (ADMIN) -->
+      <section id="tab-locadmin" class="tab-panel hidden">
+        <div class="toolbar">
+          <div class="filter-group">
+            <input type="text" id="locAdminSearch" placeholder="Cari nama lokasi..." />
+          </div>
+          <div class="action-group">
+            <button class="btn btn-primary" id="btnOpenAddLoc">+ Tambah Lokasi</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="locAdminTable">
+              <thead>
+                <tr><th>Nama Lokasi</th><th>ID</th><th>Alat Aktif</th><th>Aksi</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -375,6 +397,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

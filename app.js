@@ -201,6 +201,8 @@ function bindEvents() {
   document.getElementById('btnOpenAddReq').addEventListener('click', openRequirementModal);
   document.getElementById('btnOpenAddUser').addEventListener('click', openUserModal);
   document.getElementById('userSearch').addEventListener('input', renderUsersTable);
+  document.getElementById('btnOpenAddLoc').addEventListener('click', () => openLocationModal());
+  document.getElementById('locAdminSearch').addEventListener('input', renderLocationsAdminTable);
 
   document.getElementById('qrAssetSelect').addEventListener('change', generateSelectedAssetQR);
   document.getElementById('btnPrintQr').addEventListener('click', printQrLabel);
@@ -416,6 +418,7 @@ async function loadAllData(evt) {
   renderUsageTable();
   renderRequirementsTable();
   renderUsersTable();
+  renderLocationsAdminTable();
   if (evt && evt.type === 'click') showToast('Data berhasil diperbarui.', 'success', 2500);
 }
 
@@ -891,6 +894,7 @@ function openModal(title, html) {
 function closeModal() {
   if (forcePasswordModalOpen) return;
   document.getElementById('appModal').classList.add('hidden');
+  document.querySelector('#appModal .modal-dialog').classList.remove('modal-wide');
   document.getElementById('modalBody').innerHTML = '';
   releaseBusyButtons();
 }
@@ -1266,7 +1270,7 @@ function openUserModal() {
     </div>
     <div class="form-row">
       ${field('NIP', 'nip', { attrs: 'maxlength="30"' })}
-      ${field('Unit Tugas', 'unit_tugas')}
+      ${selectField('Unit Tugas', 'unit_tugas', optionsHtml(unitTugasChoices(), '', '-- Pilih Unit --'))}
     </div>
     ${selectField('Role', 'role_id', optionsHtml(roles, '', '-- Pilih Role --'), true)}
     ${field('Password Awal', 'password', { type: 'password', required: true, attrs: 'minlength="8" autocomplete="new-password"', hint: 'Minimal 8 karakter, kombinasi huruf dan angka. User wajib menggantinya saat login pertama.' })}
@@ -1300,6 +1304,80 @@ function openResetPasswordModal(userId) {
     if (err) { box.textContent = err; box.classList.remove('hidden'); return null; }
     return { data: { user_id: userId, new_password: fd.new_password } };
   });
+}
+
+// Pilihan Unit Tugas: Instalasi Anestesi + nama lokasi + unit yang sudah dipakai user lain (tanpa duplikat).
+function unitTugasChoices() {
+  const names = ['Instalasi Anestesi']
+    .concat(STATE.data.locations.map(l => l.nama_lokasi))
+    .concat(STATE.data.users.map(u => u.unit_tugas))
+    .map(x => String(x || '').trim())
+    .filter(Boolean);
+  const seen = {};
+  return names.filter(n => { const k = n.toLowerCase(); if (seen[k]) return false; seen[k] = true; return true; })
+    .sort((x, y) => x.localeCompare(y, 'id'))
+    .map(n => ({ v: n, l: n }));
+}
+
+// ==========================================
+// MANAJEMEN LOKASI (ADMIN)
+// ==========================================
+
+function locationDescKey() {
+  const first = STATE.data.locations[0];
+  if (!first) return null;
+  return ['keterangan', 'deskripsi'].find(k => k in first) || null;
+}
+
+function renderLocationsAdminTable() {
+  const tbody = document.querySelector('#locAdminTable tbody');
+  if (!tbody) return;
+  if (!isAdmin()) { tbody.innerHTML = ''; return; }
+  const q = (document.getElementById('locAdminSearch').value || '').toLowerCase();
+  const descKey = locationDescKey();
+  const rows = STATE.data.locations.filter(l => !q || String(l.nama_lokasi).toLowerCase().includes(q));
+  tbody.innerHTML = rows.length ? rows.map(l => {
+    const count = STATE.data.assets.filter(a => a.location_id === l.location_id).length;
+    return `<tr>
+      <td><strong>${esc(l.nama_lokasi)}</strong>${descKey && l[descKey] ? `<br><small class="text-muted">${esc(l[descKey])}</small>` : ''}</td>
+      <td>${esc(l.location_id)}</td>
+      <td>${count}</td>
+      <td>
+        <button class="btn btn-secondary btn-sm" onclick="openLocationModal('${esc(l.location_id)}')">Ubah</button>
+        <button class="btn btn-danger btn-sm" onclick="removeLocation('${esc(l.location_id)}')">Hapus</button>
+      </td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="4" class="empty-row">Tidak ada lokasi yang cocok.</td></tr>';
+}
+
+function openLocationModal(locationId) {
+  if (!isAdmin()) return showToast('Hanya administrator yang dapat mengelola lokasi.', 'error');
+  const loc = locationId ? STATE.data.locations.find(l => l.location_id === locationId) : null;
+  if (locationId && !loc) return;
+  const descKey = locationDescKey();
+  const body = `
+    ${field('Nama Lokasi', 'nama_lokasi', { required: true, value: loc ? loc.nama_lokasi : '', attrs: 'maxlength="100"' })}
+    ${descKey ? field('Keterangan', 'keterangan', { value: loc ? (loc[descKey] || '') : '', attrs: 'maxlength="300"' }) : ''}
+  `;
+  openModal(loc ? 'Ubah Lokasi' : 'Tambah Lokasi', formShell('formLoc', body, loc ? 'Simpan Perubahan' : 'Simpan Lokasi'));
+  bindForm('formLoc', loc ? 'updateLocation' : 'createLocation', fd => {
+    if (loc) fd.location_id = loc.location_id;
+    return { data: fd };
+  });
+}
+
+async function removeLocation(locationId) {
+  if (!isAdmin()) return showToast('Hanya administrator yang dapat mengelola lokasi.', 'error');
+  const l = STATE.data.locations.find(x => x.location_id === locationId);
+  if (!l) return;
+  if (!confirm(`Hapus lokasi "${l.nama_lokasi}"?\n\nLokasi yang masih dipakai alat, mutasi, peminjaman, penggunaan, atau standar kebutuhan tidak dapat dihapus.`)) return;
+  try {
+    const res = await apiCall('deleteLocation', { data: { location_id: locationId } });
+    notify(res);
+    if (res.success) loadAllData();
+  } catch (err) {
+    showToast('Tidak dapat terhubung ke server.', 'error');
+  }
 }
 
 async function removeUserAccount(userId) {
@@ -1405,20 +1483,56 @@ function buildExportSheet(table) {
   return ws;
 }
 
+let EXPORT_PREVIEW = null;          // { table, sheetName, filename } untuk jendela pratinjau yang sedang terbuka
+const EXPORT_PREVIEW_ROWS = 100;    // jumlah baris yang ditampilkan di pratinjau (file hasil tetap memuat semua baris)
+
+// Tombol di menu Laporan: ambil data, lalu tampilkan pratinjau. Unduh/cetak dilakukan dari pratinjau.
 async function exportSheetReport(sheetName, fmt, filename) {
-  showToast('Menyiapkan data export...', 'warning', 1500);
+  showToast('Menyiapkan pratinjau...', 'warning', 1500);
   const table = await fetchExportTable(sheetName);
   if (!table || !table.rows.length) return showToast('Tidak ada data untuk diekspor. Muat ulang data terlebih dahulu.', 'warning');
-  const stamp = todayIso();
+  EXPORT_PREVIEW = { table, sheetName, filename };
+  openExportPreview(fmt);
+}
 
-  if (fmt === 'xlsx') {
-    if (typeof XLSX === 'undefined') return showToast('Library Excel belum termuat. Periksa koneksi internet.', 'error');
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, buildExportSheet(table), (table.sheet || sheetName).slice(0, 31));
-    XLSX.writeFile(wb, `${filename}_${stamp}.xlsx`);
-    return;
-  }
+function openExportPreview(fmt) {
+  const { table, filename } = EXPORT_PREVIEW;
+  const shown = table.rows.slice(0, EXPORT_PREVIEW_ROWS);
+  const note = table.rows.length > shown.length
+    ? ` Pratinjau menampilkan ${shown.length} baris pertama; file hasil export memuat seluruh ${table.rows.length} baris.`
+    : '';
+  const body = `
+    <p class="text-muted" style="margin-bottom:10px;">
+      <strong>${esc(table.sheet || EXPORT_PREVIEW.sheetName)}</strong> • ${table.rows.length} baris • ${table.headers.length} kolom.${esc(note)}
+    </p>
+    <div class="export-preview-scroll">
+      <table class="data-table export-preview-table">
+        <thead><tr>${table.headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+        <tbody>${shown.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody>
+      </table>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn ${fmt === 'pdf' ? 'btn-secondary' : 'btn-primary'}" onclick="downloadExportExcel()">Unduh Excel (.xlsx)</button>
+      <button type="button" class="btn ${fmt === 'pdf' ? 'btn-primary' : 'btn-secondary'}" onclick="printExportPdf()">Cetak / Simpan PDF</button>
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">Tutup</button>
+    </div>`;
+  openModal('Pratinjau: ' + filename.replace(/_/g, ' '), body);
+  document.querySelector('#appModal .modal-dialog').classList.add('modal-wide');
+}
 
+function downloadExportExcel() {
+  if (!EXPORT_PREVIEW) return;
+  if (typeof XLSX === 'undefined') return showToast('Library Excel belum termuat. Periksa koneksi internet.', 'error');
+  const { table, sheetName, filename } = EXPORT_PREVIEW;
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, buildExportSheet(table), (table.sheet || sheetName).slice(0, 31));
+  XLSX.writeFile(wb, `${filename}_${todayIso()}.xlsx`);
+  showToast('File Excel diunduh.', 'success', 2500);
+}
+
+function printExportPdf() {
+  if (!EXPORT_PREVIEW) return;
+  const { table, filename } = EXPORT_PREVIEW;
   const w = window.open('', '_blank');
   if (!w) return showToast('Pop-up diblokir browser. Izinkan pop-up untuk mengekspor PDF.', 'warning');
   w.document.write(`<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>${esc(filename)}</title>
@@ -1426,7 +1540,7 @@ async function exportSheetReport(sheetName, fmt, filename) {
     table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top}th{background:#E6F1FB}
     thead{display:table-header-group}tr{page-break-inside:avoid}
     @page{size:A4 landscape;margin:10mm}</style></head><body>
-    <h2>${esc(filename.replace(/_/g, ' '))}</h2><p>AAMS RSUA — Instalasi Anestesi • Dicetak ${esc(stamp)}</p>
+    <h2>${esc(filename.replace(/_/g, ' '))}</h2><p>AAMS RSUA — Instalasi Anestesi • Dicetak ${esc(todayIso())}</p>
     <table><thead><tr>${table.headers.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
     <tbody>${table.rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></body></html>`);
   w.document.close();
