@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AAMS RSUA — Anesthesia Asset Management System</title>
+  <link rel="stylesheet" href="styles.css" />
+  <!-- Library QR Code Generator & Camera Scanner -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- Library Export Excel (SheetJS) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+
+  <!-- MODAL LOGIN -->
+  <div id="loginScreen" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-badge">INSTALASI ANESTESI & TERAPI INTENSIF • RSUA</div>
+      <h1>AAMS RSUA</h1>
+      <p class="subtitle">Anesthesia Asset Management System</p>
+      <form id="loginForm">
+        <div class="form-group">
+          <label for="loginUsername">Username</label>
+          <input type="text" id="loginUsername" placeholder="Contoh: admin.aams" required />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Password</label>
+          <input type="password" id="loginPassword" placeholder="Masukkan password" required />
+        </div>
+        <div id="loginError" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-block" id="btnLogin">Masuk ke Sistem</button>
+      </form>
+      <div class="login-footer">
+        <small>Akun Demo: <strong>admin.aams</strong> | Password: <strong>RSUA2026!</strong></small>
+      </div>
+    </div>
+  </div>
+
+  <!-- PUBLIC QR SCAN RESULT SCREEN (Jika dibuka via ?qr=AST-0001) -->
+  <div id="publicQrScreen" class="public-qr-wrapper hidden">
+    <div class="public-qr-card" id="publicQrContent"></div>
+  </div>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <div id="appShell" class="app-container hidden">
+    <!-- SIDEBAR -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="logo-title">AAMS <span>RSUA</span></div>
+        <div class="logo-sub">Instalasi Anestesi</div>
+      </div>
+      <nav class="nav-menu">
+        <button class="nav-item active" data-tab="dashboard">Dashboard</button>
+        <button class="nav-item" data-tab="assets">Master Inventaris</button>
+        <button class="nav-item" data-tab="locations">Lokasi & Ruangan</button>
+        <button class="nav-item" data-tab="qrcode">QR Code & Scan</button>
+        <button class="nav-item" data-tab="calibration">Monitoring Kalibrasi</button>
+        <button class="nav-item" data-tab="maintenance">Maintenance</button>
+        <button class="nav-item" data-tab="transfers">Mutasi Alat</button>
+        <button class="nav-item" data-tab="loans">Peminjaman</button>
+        <button class="nav-item" data-tab="usage">Riwayat Penggunaan</button>
+        <button class="nav-item" data-tab="requirements">Kebutuhan Alat</button>
+        <button class="nav-item" data-tab="reports">Laporan & Export</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="user-info">
+          <strong id="currentUserName">-</strong>
+          <span id="currentUserRole">-</span>
+        </div>
+        <button class="btn btn-outline-light btn-sm btn-block" id="btnLogout">Keluar</button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-content">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="toggleSidebar" class="btn-icon">☰</button>
+          <h2 id="pageTitle">Dashboard Monitoring</h2>
+        </div>
+        <div class="topbar-right">
+          <span id="syncIndicator" class="badge badge-info">Tersinkronisasi</span>
+          <button class="btn btn-secondary btn-sm" id="btnRefreshData">Muat Ulang Data</button>
+        </div>
+      </header>
+
+      <!-- TAB 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="filter-bar">
+          <select id="dashFilterLocation"><option value="">Semua Lokasi</option></select>
+          <select id="dashFilterCategory"><option value="">Semua Kategori</option></select>
+          <select id="dashFilterCondition">
+            <option value="">Semua Kondisi</option>
+            <option value="Baik">Baik</option>
+            <option value="Rusak Ringan">Rusak Ringan</option>
+            <option value="Rusak Berat">Rusak Berat</option>
+          </select>
+        </div>
+
+        <div class="kpi-grid" id="dashboardKpis"></div>
+
+        <div class="grid-2-col">
+          <div class="card">
+            <h3>Sebaran Inventaris per Lokasi</h3>
+            <div class="table-responsive">
+              <table class="data-table" id="dashLocationTable">
+                <thead>
+                  <tr><th>Lokasi</th><th>Total</th><th>Tersedia</th><th>Digunakan</th><th>Rusak/Perbaikan</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Peringatan Kalibrasi & Kekurangan Alat</h3>
+            <div id="dashAlertsList" class="alert-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: MASTER DATA INVENTARIS -->
+      <section id="tab-assets" class="tab-panel hidden">
+        <div class="toolbar">
+          <div class="filter-group">
+            <input type="text" id="assetSearch" placeholder="Cari nama alat, no inventaris, merek, SN..." />
+            <select id="assetFilterCategory"><option value="">Semua Kategori</option></select>
+            <select id="assetFilterLocation"><option value="">Semua Lokasi</option></select>
+            <select id="assetFilterCondition">
+              <option value="">Semua Kondisi</option>
+              <option value="Baik">Baik</option>
+              <option value="Rusak Ringan">Rusak Ringan</option>
+              <option value="Rusak Berat">Rusak Berat</option>
+            </select>
+          </div>
+          <div class="action-group">
+            <button class="btn btn-primary" id="btnOpenAddAsset">+ Tambah Alat</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="assetsTable">
+              <thead>
+                <tr>
+                  <th>ID / No. Inventaris</th>
+                  <th>Nama Alat</th>
+                  <th>Kategori</th>
+                  <th>Merek / Tipe</th>
+                  <th>Lokasi</th>
+                  <th>Kondisi</th>
+                  <th>Status</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="pagination-bar" id="assetsPagination"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: LOKASI & RUANGAN -->
+      <section id="tab-locations" class="tab-panel hidden">
+        <div class="card-grid" id="locationsCardsGrid"></div>
+        <div class="card mt-16">
+          <h3 id="selectedLocationTitle">Daftar Inventaris pada Lokasi Terpilih</h3>
+          <div class="table-responsive">
+            <table class="data-table" id="locationAssetsTable">
+              <thead>
+                <tr><th>No. Inventaris</th><th>Nama Alat</th><th>Merek/Tipe</th><th>Kondisi</th><th>Status Operasional</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: QR CODE & SCANNER -->
+      <section id="tab-qrcode" class="tab-panel hidden">
+        <div class="grid-2-col">
+          <div class="card">
+            <h3>Pemindai QR Code Kamera</h3>
+            <p class="text-muted">Arahkan kamera ke label QR pada alat medis anestesi.</p>
+            <div id="qrReader" style="width: 100%; max-width: 400px;"></div>
+            <div class="mt-12">
+              <button class="btn btn-primary" id="btnStartScan">Mulai Kamera Scan</button>
+              <button class="btn btn-secondary hidden" id="btnStopScan">Hentikan Kamera</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Generator & Cetak Label QR Alat</h3>
+            <div class="form-group">
+              <label>Pilih Alat Inventaris</label>
+              <select id="qrAssetSelect"></select>
+            </div>
+            <div id="qrPreviewBox" class="qr-label-preview">
+              <div id="qrCanvas"></div>
+              <div class="qr-label-meta">
+                <strong id="qrLabelName">Pilih alat untuk menampilkan QR</strong>
+                <span id="qrLabelNumber">-</span>
+                <small id="qrLabelLoc">-</small>
+              </div>
+            </div>
+            <button class="btn btn-primary mt-12" id="btnPrintQr">Cetak Label QR</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: MONITORING KALIBRASI -->
+      <section id="tab-calibration" class="tab-panel hidden">
+        <div class="toolbar">
+          <h3>Jadwal & Sertifikat Kalibrasi Alat</h3>
+          <button class="btn btn-primary" id="btnOpenAddCal">+ Input Kalibrasi</button>
+        </div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="calibrationTable">
+              <thead>
+                <tr><th>ID</th><th>Alat</th><th>Tgl Kalibrasi</th><th>Berlaku Sampai</th><th>No. Sertifikat</th><th>Penyedia</th><th>Status</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: MAINTENANCE -->
+      <section id="tab-maintenance" class="tab-panel hidden">
+        <div class="toolbar">
+          <h3>Preventive & Corrective Maintenance</h3>
+          <button class="btn btn-primary" id="btnOpenAddMnt">+ Laporan / Jadwal Maintenance</button>
+        </div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="maintenanceTable">
+              <thead>
+                <tr><th>ID</th><th>Alat</th><th>Jenis</th><th>Tgl Laporan</th><th>Deskripsi</th><th>Tindakan</th><th>Status</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: MUTASI ALAT -->
+      <section id="tab-transfers" class="tab-panel hidden">
+        <div class="toolbar">
+          <h3>Riwayat Perpindahan / Mutasi Alat</h3>
+          <button class="btn btn-primary" id="btnOpenAddTrf">+ Catat Mutasi Baru</button>
+        </div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="transfersTable">
+              <thead>
+                <tr><th>ID Mutasi</th><th>Alat</th><th>Lokasi Asal</th><th>Lokasi Tujuan</th><th>Tanggal</th><th>Kondisi</th><th>Catatan</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 8: PEMINJAMAN -->
+      <section id="tab-loans" class="tab-panel hidden">
+        <div class="toolbar">
+          <h3>Transaksi Peminjaman & Pengembalian</h3>
+          <button class="btn btn-primary" id="btnOpenAddLoan">+ Peminjaman Baru</button>
+        </div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="loansTable">
+              <thead>
+                <tr><th>ID</th><th>Alat</th><th>Peminjam</th><th>Unit Tujuan</th><th>Tgl Pinjam</th><th>Rencana Kembali</th><th>Status</th><th>Aksi</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 9: RIWAYAT PENGGUNAAN -->
+      <section id="tab-usage" class="tab-panel hidden">
+        <div class="toolbar">
+          <h3>Log Aktivitas Penggunaan Alat Klinis</h3>
+          <button class="btn btn-primary" id="btnOpenAddUsage">+ Catat Penggunaan</button>
+        </div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="usageTable">
+              <thead>
+                <tr><th>Tanggal & Jam</th><th>Alat</th><th>Lokasi</th><th>Keperluan / Tindakan</th><th>Kondisi Akhir</th><th>Catatan</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 10: KEBUTUHAN ALAT -->
+      <section id="tab-requirements" class="tab-panel hidden">
+        <div class="toolbar">
+          <h3>Analisis Kebutuhan & Kekurangan Alat per Ruangan</h3>
+          <button class="btn btn-primary" id="btnOpenAddReq">+ Tetapkan Standar Kebutuhan</button>
+        </div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table" id="requirementsTable">
+              <thead>
+                <tr><th>Lokasi</th><th>Jenis Alat</th><th>Kebutuhan</th><th>Fisik</th><th>Layak Tersedia</th><th>Kekurangan</th><th>Prioritas</th><th>Status</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 11: LAPORAN & EXPORT -->
+      <section id="tab-reports" class="tab-panel hidden">
+        <div class="card">
+          <h3>Pusat Unduhan Laporan AAMS RSUA</h3>
+          <p class="text-muted">Ekspor data aktual ke format Microsoft Excel (.xlsx) atau cetak laporan resmi.</p>
+          <div class="report-buttons">
+            <button class="btn btn-primary" onclick="exportToExcel('ASSETS', 'Laporan_Seluruh_Inventaris_RSUA')">Export Excel: Seluruh Inventaris</button>
+            <button class="btn btn-primary" onclick="exportToExcel('CALIBRATION', 'Laporan_Kalibrasi_RSUA')">Export Excel: Monitoring Kalibrasi</button>
+            <button class="btn btn-primary" onclick="exportToExcel('MAINTENANCE', 'Laporan_Maintenance_RSUA')">Export Excel: Maintenance</button>
+            <button class="btn btn-primary" onclick="exportToExcel('REQUIREMENTS', 'Laporan_Kebutuhan_Alat_RSUA')">Export Excel: Kekurangan Alat</button>
+            <button class="btn btn-secondary" onclick="window.print()">Cetak / Simpan PDF (Print Preview)</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- GENERIC MODAL FORM -->
+  <div id="appModal" class="modal-backdrop hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modalTitle">Form Input</h3>
+        <button class="btn-close" id="btnCloseModal">&times;</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
