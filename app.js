@@ -1,6 +1,6 @@
 /**
  * ANESTHESIA ASSET MANAGEMENT SYSTEM (AAMS) - RSUA
- * Frontend Controller
+ * Frontend Controller (Synced with Backend v3)
  */
 
 const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyWTzpzCnGlVNEKcG4IX4nOehkBxwAApE53LJTMFkfd9qSEIoiOg1Xb_q8D1um0CRJgYw/exec';
@@ -8,6 +8,7 @@ const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyWTzpzCnGlVNEKc
 let STATE = {
   token: localStorage.getItem('aams_token') || '',
   user: JSON.parse(localStorage.getItem('aams_user') || 'null'),
+  mustChangePassword: localStorage.getItem('aams_must_change_pw') === '1',
   data: {
     locations: [],
     categories: [],
@@ -26,6 +27,8 @@ let STATE = {
   qrScanner: null,
   charts: {}
 };
+
+let forcePasswordModalOpen = false;
 
 // ==========================================
 // UI HELPERS: TOAST, LOADING, GRAFIK
@@ -52,12 +55,10 @@ function showToast(message, type = 'success', duration = 4000) {
   if (duration) setTimeout(remove, duration);
 }
 
-// Tampilkan pesan dari respons Apps Script ({ success, message })
 function notify(res) {
   showToast(res.message || (res.success ? 'Berhasil.' : 'Terjadi kesalahan.'), res.success ? 'success' : 'error');
 }
 
-// Nonaktifkan tombol + spinner saat memproses
 function setLoading(btn, on, text) {
   if (!btn) return;
   if (on) {
@@ -75,8 +76,6 @@ function setLoading(btn, on, text) {
   }
 }
 
-// Semua form (login & modal) otomatis masuk state loading saat disubmit,
-// lalu dilepas otomatis ketika apiCall() selesai.
 let pendingRequests = 0;
 const busyButtons = new Set();
 document.addEventListener('submit', e => {
@@ -96,7 +95,6 @@ function drawChart(id, config) {
 function renderCharts(assetsForCondition, assetsForLocation) {
   if (typeof Chart === 'undefined') return;
 
-  // a) Doughnut: kondisi alat
   const conds = ['Baik', 'Rusak Ringan', 'Rusak Berat'];
   drawChart('chartCondition', {
     type: 'doughnut',
@@ -111,7 +109,6 @@ function renderCharts(assetsForCondition, assetsForLocation) {
     options: { responsive: true, maintainAspectRatio: false, cutout: '62%', plugins: { legend: { position: 'bottom' } } }
   });
 
-  // b) Bar horizontal: total inventaris per lokasi
   const locs = STATE.data.locations;
   document.getElementById('chartLocation').parentElement.style.height = Math.max(320, locs.length * 36 + 60) + 'px';
   drawChart('chartLocation', {
@@ -140,7 +137,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const urlParams = new URLSearchParams(window.location.search);
   const qrAssetId = urlParams.get('qr');
 
-  // Jika diakses melalui scan QR Code pada label alat
   if (qrAssetId) {
     renderPublicQrPage(qrAssetId);
     return;
@@ -150,7 +146,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (STATE.token && STATE.user) {
     showAppShell();
-    loadAllData();
+    if (STATE.mustChangePassword) {
+      openChangePasswordModal(true);
+    } else {
+      loadAllData();
+    }
   } else {
     document.getElementById('loginScreen').classList.remove('hidden');
   }
@@ -168,7 +168,6 @@ function bindEvents() {
     document.getElementById('sidebar').classList.remove('open');
   });
 
-  // Navigasi Tab
   document.querySelectorAll('.nav-item').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
@@ -181,7 +180,6 @@ function bindEvents() {
     });
   });
 
-  // Filter Dashboard & Master Aset
   ['dashFilterLocation', 'dashFilterCategory', 'dashFilterCondition'].forEach(id => {
     document.getElementById(id).addEventListener('change', renderDashboard);
   });
@@ -192,7 +190,6 @@ function bindEvents() {
     });
   });
 
-  // Modal Triggers
   document.getElementById('btnCloseModal').addEventListener('click', closeModal);
   document.getElementById('btnOpenAddAsset').addEventListener('click', () => openAssetFormModal());
   document.getElementById('btnOpenAddCal').addEventListener('click', openCalibrationModal);
@@ -204,7 +201,6 @@ function bindEvents() {
   document.getElementById('btnOpenAddUser').addEventListener('click', openUserModal);
   document.getElementById('userSearch').addEventListener('input', renderUsersTable);
 
-  // QR Tools
   document.getElementById('qrAssetSelect').addEventListener('change', generateSelectedAssetQR);
   document.getElementById('btnPrintQr').addEventListener('click', () => window.print());
   document.getElementById('btnStartScan').addEventListener('click', startQrScanner);
@@ -234,6 +230,12 @@ async function apiCall(action, payload = {}) {
     if (indicator) {
       indicator.textContent = 'Tersinkronisasi';
       indicator.className = 'badge badge-success';
+    }
+    if (json && json.must_change_password && action !== 'changePassword') {
+      STATE.mustChangePassword = true;
+      localStorage.setItem('aams_must_change_pw', '1');
+      showAppShell();
+      openChangePasswordModal(true);
     }
     return json;
   } catch (err) {
@@ -265,31 +267,117 @@ async function handleLogin(e) {
     }
     STATE.token = res.token;
     STATE.user = res.user;
+    STATE.mustChangePassword = Boolean(res.must_change_password);
     localStorage.setItem('aams_token', res.token);
     localStorage.setItem('aams_user', JSON.stringify(res.user));
+    localStorage.setItem('aams_must_change_pw', STATE.mustChangePassword ? '1' : '0');
+
     showAppShell();
-    loadAllData();
+
+    if (STATE.mustChangePassword) {
+      openChangePasswordModal(true, password);
+      showToast('Anda wajib mengganti password terlebih dahulu.', 'warning', 5000);
+    } else {
+      loadAllData();
+    }
   } catch (err) {
     errBox.textContent = 'Tidak dapat terhubung ke server Apps Script. Periksa URL Web App.';
     errBox.classList.remove('hidden');
   }
 }
 
+function openChangePasswordModal(forced = false, prefetchedOldPassword = '') {
+  forcePasswordModalOpen = Boolean(forced);
+  const closeBtn = document.getElementById('btnCloseModal');
+  if (closeBtn) closeBtn.classList.toggle('hidden', forcePasswordModalOpen);
+
+  openModal('Wajib Ganti Password', `
+    <form id="formChangePassword" autocomplete="off">
+      <p class="text-muted" style="margin-bottom:12px;">
+        Demi keamanan akun, ganti password awal Anda sebelum menggunakan sistem.
+      </p>
+      <div class="form-group">
+        <label>Password Saat Ini *</label>
+        <input type="password" name="old_password" value="${escapeHtml(prefetchedOldPassword)}" required />
+      </div>
+      <div class="form-group">
+        <label>Password Baru *</label>
+        <input type="password" name="new_password" minlength="8" autocomplete="new-password" required />
+        <small class="text-muted">Minimal 8 karakter, kombinasi huruf dan angka.</small>
+      </div>
+      <div class="form-group">
+        <label>Konfirmasi Password Baru *</label>
+        <input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required />
+      </div>
+      <div id="changePwError" class="alert-error hidden"></div>
+      <button type="submit" class="btn btn-primary btn-block">Simpan Password Baru</button>
+    </form>
+  `);
+
+  document.getElementById('formChangePassword').addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    const errBox = document.getElementById('changePwError');
+    errBox.classList.add('hidden');
+
+    const fail = msg => {
+      errBox.textContent = msg;
+      errBox.classList.remove('hidden');
+      releaseBusyButtons();
+    };
+
+    if (fd.new_password.length < 8 || !/[A-Za-z]/.test(fd.new_password) || !/\d/.test(fd.new_password)) {
+      return fail('Password baru minimal 8 karakter dan mengandung huruf serta angka.');
+    }
+    if (fd.new_password !== fd.confirm_password) {
+      return fail('Konfirmasi password baru tidak sama.');
+    }
+
+    try {
+      const res = await apiCall('changePassword', {
+        data: { old_password: fd.old_password, new_password: fd.new_password }
+      });
+      if (!res.success) {
+        return fail(res.message || 'Gagal mengganti password.');
+      }
+      if (res.token) {
+        STATE.token = res.token;
+        localStorage.setItem('aams_token', res.token);
+      }
+      STATE.mustChangePassword = false;
+      localStorage.setItem('aams_must_change_pw', '0');
+      forcePasswordModalOpen = false;
+      if (closeBtn) closeBtn.classList.remove('hidden');
+      closeModal();
+      showToast(res.message || 'Password berhasil diganti.', 'success');
+      loadAllData();
+    } catch (err) {
+      fail('Tidak dapat terhubung ke server.');
+    }
+  });
+}
+
 function handleLogout() {
+  forcePasswordModalOpen = false;
   localStorage.removeItem('aams_token');
   localStorage.removeItem('aams_user');
+  localStorage.removeItem('aams_must_change_pw');
   location.reload();
 }
 
 function showAppShell() {
   document.getElementById('loginScreen').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
-  document.getElementById('currentUserName').textContent = STATE.user.nama_lengkap;
-  document.getElementById('currentUserRole').textContent = STATE.user.role?.nama_role || '';
+  document.getElementById('currentUserName').textContent = STATE.user?.nama_lengkap || '-';
+  document.getElementById('currentUserRole').textContent = STATE.user?.role?.nama_role || STATE.user?.role_id || '';
   document.getElementById('navGroupAdmin').classList.toggle('hidden', !isAdmin());
 }
 
 async function loadAllData(evt) {
+  if (STATE.mustChangePassword) {
+    openChangePasswordModal(true);
+    return;
+  }
   const btn = document.getElementById('btnRefreshData');
   setLoading(btn, true, 'Memuat...');
   let res;
@@ -302,6 +390,7 @@ async function loadAllData(evt) {
     setLoading(btn, false);
   }
   if (!res.success) {
+    if (res.must_change_password) return;
     showToast(res.message, 'error');
     if (String(res.message).includes('Sesi')) handleLogout();
     return;
@@ -394,12 +483,10 @@ function renderDashboard() {
     </div>
   `).join('');
 
-  // Grafik (donut mengabaikan filter kondisi; bar lokasi mengabaikan filter lokasi)
   const byCond = STATE.data.assets.filter(a => (!locF || a.location_id === locF) && (!catF || a.category_id === catF));
   const byLoc = STATE.data.assets.filter(a => (!catF || a.category_id === catF) && (!condF || a.kondisi === condF));
   renderCharts(byCond, byLoc);
 
-  // Alert panel
   const alerts = [];
   STATE.data.calibrations.forEach(c => {
     if (['Terlambat', 'H-7', 'H-14', 'H-30'].includes(c.status_kalibrasi)) {
@@ -678,6 +765,10 @@ function openModal(title, htmlContent) {
 }
 
 function closeModal() {
+  if (forcePasswordModalOpen) {
+    showToast('Selesaikan penggantian password terlebih dahulu.', 'warning');
+    return;
+  }
   document.getElementById('appModal').classList.add('hidden');
 }
 
@@ -890,21 +981,26 @@ function openRequirementModal() {
 // MANAJEMEN USER
 // ==========================================
 
-// Role yang boleh mengelola user. Sesuaikan dengan nama role di sheet ROLES.
 function isAdmin() {
-  return /admin/i.test(STATE.user?.role?.nama_role || STATE.user?.role_id || '');
+  const role = STATE.user?.role || {};
+  if (role.can_manage_users !== undefined) {
+    return role.can_manage_users === true || String(role.can_manage_users).trim().toUpperCase() === 'TRUE';
+  }
+  return STATE.user?.role_id === 'ROL-01' || STATE.user?.role_id === 'ROLE-ADMIN' || /admin/i.test(role.nama_role || '');
 }
 
 function escapeHtml(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// Daftar role pada form. Sesuaikan role_id & label dengan data di backend.
 const USER_ROLE_OPTIONS = [
-  { value: 'ROLE-ADMIN', label: 'Administrator' },
-  { value: 'ROLE-PETUGAS', label: 'Petugas Inventaris' },
-  { value: 'ROLE-TEKNISI', label: 'Teknisi / Elektromedis' },
-  { value: 'ROLE-VIEWER', label: 'Viewer (hanya lihat)' }
+  { value: 'ROL-01', label: 'Administrator (ROL-01)' },
+  { value: 'ROL-02', label: 'Kepala Instalasi (ROL-02)' },
+  { value: 'ROL-03', label: 'Logistik / Inventaris (ROL-03)' },
+  { value: 'ROL-04', label: 'PJ Ruangan / OK (ROL-04)' },
+  { value: 'ROL-05', label: 'Penata / Pelaksana (ROL-05)' },
+  { value: 'ROL-06', label: 'Teknisi / IPSRS (ROL-06)' },
+  { value: 'ROL-07', label: 'Tim Kalibrasi (ROL-07)' }
 ];
 
 function renderUsersTable() {
@@ -916,15 +1012,62 @@ function renderUsersTable() {
 
   tbody.innerHTML = rows.length ? rows.map(u => {
     const role = u.role?.nama_role || u.nama_role || u.role_id || '-';
-    const status = u.status || (u.aktif === false ? 'Nonaktif' : 'Aktif');
+    const status = u.status_aktif || u.status || (u.aktif === false ? 'Nonaktif' : 'Aktif');
+    const isInactive = /nonaktif/i.test(status);
+    const isSelf = u.user_id && STATE.user?.user_id && String(u.user_id) === String(STATE.user.user_id);
+
+    const actionHtml = isAdmin() ? `
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        ${isInactive
+          ? `<button class="btn btn-primary btn-sm" onclick='toggleUserStatus("${escapeHtml(u.user_id)}", true)'>Aktifkan</button>`
+          : `<button class="btn btn-secondary btn-sm" ${isSelf ? 'disabled title="Tidak dapat menonaktifkan akun sendiri"' : ''} onclick='toggleUserStatus("${escapeHtml(u.user_id)}", false)'>Nonaktifkan</button>`}
+        ${!isSelf ? `<button class="btn btn-secondary btn-sm" onclick='triggerResetUserPassword("${escapeHtml(u.user_id)}", "${escapeHtml(u.username)}")'>Reset PW</button>` : ''}
+      </div>
+    ` : '-';
+
     return `<tr>
       <td><strong>${escapeHtml(u.nama_lengkap)}</strong></td>
       <td>${escapeHtml(u.username)}</td>
       <td>${escapeHtml(role)}</td>
-      <td>${escapeHtml(u.unit || '-')}</td>
-      <td><span class="badge ${/nonaktif/i.test(status) ? 'badge-danger' : 'badge-success'}">${escapeHtml(status)}</span></td>
+      <td>${escapeHtml(u.unit_tugas || u.unit || '-')}</td>
+      <td><span class="badge ${isInactive ? 'badge-danger' : 'badge-success'}">${escapeHtml(status)}</span></td>
+      <td>${actionHtml}</td>
     </tr>`;
-  }).join('') : '<tr><td colspan="5">Belum ada data user.</td></tr>';
+  }).join('') : '<tr><td colspan="6">Belum ada data user.</td></tr>';
+}
+
+async function toggleUserStatus(userId, activate) {
+  if (!isAdmin()) return showToast('Hanya administrator yang dapat mengubah status user.', 'error');
+  const label = activate ? 'mengaktifkan kembali' : 'menonaktifkan';
+  if (!confirm(`Yakin ingin ${label} user ${userId}?`)) return;
+
+  try {
+    const res = await apiCall(activate ? 'reactivateUser' : 'deleteUser', { data: { user_id: userId } });
+    notify(res);
+    if (res.success) loadAllData();
+  } catch (err) {
+    showToast('Gagal memproses status user.', 'error');
+  }
+}
+
+async function triggerResetUserPassword(userId, username) {
+  if (!isAdmin()) return showToast('Hanya administrator yang dapat mereset password.', 'error');
+  if (!confirm(`Reset password untuk user "${username}" (${userId})?`)) return;
+
+  try {
+    const res = await apiCall('resetPassword', { data: { user_id: userId } });
+    if (res.success) {
+      const info = res.temp_password
+        ? `${res.message} Password sementara: ${res.temp_password}`
+        : (res.message || 'Password berhasil direset.');
+      showToast(info, 'success', 8000);
+      loadAllData();
+    } else {
+      notify(res);
+    }
+  } catch (err) {
+    showToast('Gagal mereset password.', 'error');
+  }
 }
 
 function openUserModal() {
@@ -936,7 +1079,7 @@ function openUserModal() {
       <div class="form-group"><label>Nama Lengkap *</label><input name="nama_lengkap" required /></div>
       <div class="form-group"><label>Username *</label><input name="username" placeholder="mis. budi.santoso" required /></div>
       <div class="form-group"><label>Role *</label><select name="role_id">${roleOpts}</select></div>
-      <div class="form-group"><label>Unit / Jabatan</label><input name="unit" placeholder="mis. IBS, ICU" /></div>
+      <div class="form-group"><label>Unit / Jabatan</label><input name="unit_tugas" placeholder="mis. Instalasi Anestesi, ICU" /></div>
       <div class="form-group"><label>Password *</label><input type="password" name="password" minlength="8" autocomplete="new-password" required />
         <small class="text-muted">Minimal 8 karakter, kombinasi huruf dan angka.</small></div>
       <div class="form-group"><label>Konfirmasi Password *</label><input type="password" name="password2" autocomplete="new-password" required /></div>
@@ -954,12 +1097,12 @@ function openUserModal() {
     const fail = msg => {
       errBox.textContent = msg;
       errBox.classList.remove('hidden');
-      releaseBusyButtons(); // tombol sudah masuk state loading oleh handler submit global
+      releaseBusyButtons();
     };
 
     fd.nama_lengkap = fd.nama_lengkap.trim();
     fd.username = fd.username.trim().toLowerCase();
-    if (!/^[a-z0-9._-]{4,30}$/.test(fd.username)) return fail('Username harus 4–30 karakter (huruf, angka, titik, garis bawah, strip).');
+    if (!/^[a-z0-9._-]{3,50}$/.test(fd.username)) return fail('Username harus 3–50 karakter (huruf, angka, titik, garis bawah, strip).');
     if ((STATE.data.users || []).some(u => String(u.username).toLowerCase() === fd.username)) return fail('Username sudah digunakan.');
     if (fd.password.length < 8 || !/[A-Za-z]/.test(fd.password) || !/\d/.test(fd.password)) return fail('Password minimal 8 karakter dan harus mengandung huruf serta angka.');
     if (fd.password !== fd.password2) return fail('Konfirmasi password tidak sama.');
