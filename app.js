@@ -3,7 +3,7 @@
  * Frontend Controller
  */
 
-const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycby9BF2bS3dGQLNxQBZO3YY3I1sXt69GAAhr9O2wkWl_U_m8xcQ_yGYAen3jizpfygv4EA/exec';
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyWTzpzCnGlVNEKcG4IX4nOehkBxwAApE53LJTMFkfd9qSEIoiOg1Xb_q8D1um0CRJgYw/exec';
 
 let STATE = {
   token: localStorage.getItem('aams_token') || '',
