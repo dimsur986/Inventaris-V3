@@ -3,7 +3,7 @@
  * Frontend Controller (Synced with Backend v3)
  */
 
-const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyWTzpzCnGlVNEKcG4IX4nOehkBxwAApE53LJTMFkfd9qSEIoiOg1Xb_q8D1um0CRJgYw/exec';
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbw3KLrsbEb4UA4od6XHfR5NDp6fJ9HPMg9illHWx-QGjudimf00FPKk0SuaH8bbOtOMeg/exec';
 
 let STATE = {
   token: localStorage.getItem('aams_token') || '',
