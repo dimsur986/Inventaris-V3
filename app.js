@@ -1,6 +1,6 @@
 /**
  * ANESTHESIA ASSET MANAGEMENT SYSTEM (AAMS) - RSUA
- * Frontend Controller (Synced with Backend v3)
+ * Frontend Controller (Synced with Backend v3.1 - Fleksibel Lokasi Manual)
  */
 
 const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyWTzpzCnGlVNEKcG4IX4nOehkBxwAApE53LJTMFkfd9qSEIoiOg1Xb_q8D1um0CRJgYw/exec';
@@ -560,13 +560,23 @@ function changeAssetPage(delta) {
 
 function renderLocationsView() {
   const grid = document.getElementById('locationsCardsGrid');
-  grid.innerHTML = STATE.data.locations.map(l => {
+  grid.innerHTML = `
+    <div class="loc-card" style="border:2px dashed var(--teal); display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center;"
+         onclick="openLocationModal()">
+      <strong style="color:var(--teal); font-size:15px;">+ Tambah Lokasi Baru</strong>
+      <small class="text-muted" style="margin-top:4px;">Contoh: OK 1, OK 2, ICU, RR</small>
+    </div>
+  ` + STATE.data.locations.map(l => {
     const count = STATE.data.assets.filter(a => a.location_id === l.location_id).length;
     return `
-      <div class="loc-card" onclick="selectLocationCard('${l.location_id}', '${l.nama_lokasi}')">
-        <strong>${l.nama_lokasi}</strong>
+      <div class="loc-card" onclick="selectLocationCard('${escapeHtml(l.location_id)}', '${escapeHtml(l.nama_lokasi)}')">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <strong>${escapeHtml(l.nama_lokasi)}</strong>
+          <button type="button" class="btn btn-secondary btn-sm"
+                  onclick="event.stopPropagation(); openLocationModal('${escapeHtml(l.location_id)}')">Edit</button>
+        </div>
         <div style="font-size:22px; font-weight:800; color:var(--navy); margin:6px 0;">${count} Unit</div>
-        <small class="text-muted">${l.gedung_lantai || ''}</small>
+        <small class="text-muted">${escapeHtml(l.gedung_lantai || '')}</small>
       </div>
     `;
   }).join('');
@@ -582,6 +592,37 @@ function selectLocationCard(locId, locName) {
   document.querySelector('#locationAssetsTable tbody').innerHTML = items.length
     ? items.map(a => `<tr><td>${a.nomor_inventaris}</td><td>${a.nama_alat}</td><td>${a.merek} ${a.tipe_model}</td><td>${a.kondisi}</td><td>${a.status_operasional}</td></tr>`).join('')
     : '<tr><td colspan="5">Belum ada inventaris terdaftar di ruangan ini.</td></tr>';
+}
+
+function openLocationModal(editLocationId = null) {
+  const existing = editLocationId
+    ? (STATE.data.locations.find(l => l.location_id === editLocationId) || {})
+    : {};
+
+  openModal(editLocationId ? 'Edit Nama Lokasi' : 'Tambah Lokasi Baru', `
+    <form id="formLocation">
+      <div class="form-group">
+        <label>Nama Lokasi / Ruangan *</label>
+        <input name="nama_lokasi" value="${escapeHtml(existing.nama_lokasi || '')}"
+               placeholder="Contoh: OK 1, OK 2, ICU, Gudang" required />
+      </div>
+      <div class="form-group">
+        <label>Gedung / Lantai (Opsional)</label>
+        <input name="gedung_lantai" value="${escapeHtml(existing.gedung_lantai || '')}"
+               placeholder="Contoh: Lantai 2" />
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Simpan Lokasi</button>
+    </form>
+  `);
+
+  document.getElementById('formLocation').addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    if (editLocationId) fd.location_id = editLocationId;
+    const res = await apiCall(editLocationId ? 'updateLocation' : 'createLocation', { data: fd });
+    notify(res);
+    if (res.success) { closeModal(); loadAllData(); }
+  });
 }
 
 function renderCalibrationTable() {
@@ -791,10 +832,25 @@ function openAssetDetailModal(assetId) {
   `);
 }
 
+// Input lokasi fleksibel: bisa pilih dari daftar (OK 1, OK 2, dst.) atau ketik manual nama lokasi baru
+function locationComboInputHtml(name, selectedLocationId = '', required = true, placeholder = 'Ketik atau pilih, mis: OK 1, OK 2') {
+  const listId = 'dl_' + name + '_' + Math.random().toString(36).slice(2, 7);
+  const currentLoc = STATE.data.locations.find(l => l.location_id === selectedLocationId);
+  const initialText = currentLoc ? currentLoc.nama_lokasi : (selectedLocationId || '');
+  const options = STATE.data.locations
+    .map(l => `<option value="${escapeHtml(l.nama_lokasi)}"></option>`)
+    .join('');
+
+  return `
+    <input type="text" name="${name}" list="${listId}" value="${escapeHtml(initialText)}"
+           placeholder="${escapeHtml(placeholder)}" ${required ? 'required' : ''} autocomplete="off" />
+    <datalist id="${listId}">${options}</datalist>
+  `;
+}
+
 function openAssetFormModal(editAssetId = null) {
   const existing = editAssetId ? STATE.data.assets.find(a => a.asset_id === editAssetId) : {};
   const catOpts = STATE.data.categories.map(c => `<option value="${c.category_id}" ${existing.category_id === c.category_id ? 'selected' : ''}>${c.nama_kategori}</option>`).join('');
-  const locOpts = STATE.data.locations.map(l => `<option value="${l.location_id}" ${existing.location_id === l.location_id ? 'selected' : ''}>${l.nama_lokasi}</option>`).join('');
 
   openModal(editAssetId ? 'Edit Inventaris Alat' : 'Tambah Inventaris Baru', `
     <form id="formAsset">
@@ -807,7 +863,7 @@ function openAssetFormModal(editAssetId = null) {
       <div class="form-group"><label>Spesifikasi</label><textarea name="spesifikasi">${existing.spesifikasi || ''}</textarea></div>
       <div class="form-group"><label>Tahun Pengadaan</label><input type="number" name="tahun_pengadaan" value="${existing.tahun_pengadaan || 2026}" /></div>
       <div class="form-group"><label>Vendor</label><input name="vendor" value="${existing.vendor || ''}" /></div>
-      <div class="form-group"><label>Lokasi Penempatan *</label><select name="location_id">${locOpts}</select></div>
+      <div class="form-group"><label>Lokasi Penempatan *</label>${locationComboInputHtml('location_id', existing.location_id || '', true, 'Ketik atau pilih, mis: OK 1, OK 2, ICU')}</div>
       <div class="form-group"><label>Kondisi</label>
         <select name="kondisi">
           <option ${existing.kondisi === 'Baik' ? 'selected' : ''}>Baik</option>
@@ -839,9 +895,6 @@ function openAssetFormModal(editAssetId = null) {
 
 function assetSelectHtml() {
   return STATE.data.assets.map(a => `<option value="${a.asset_id}">${a.nomor_inventaris} - ${a.nama_alat}</option>`).join('');
-}
-function locationSelectHtml() {
-  return STATE.data.locations.map(l => `<option value="${l.location_id}">${l.nama_lokasi}</option>`).join('');
 }
 
 function openCalibrationModal() {
@@ -894,8 +947,8 @@ function openTransferModal() {
   openModal('Catat Mutasi Perpindahan Alat', `
     <form id="formTrf">
       <div class="form-group"><label>Pilih Alat</label><select name="asset_id">${assetSelectHtml()}</select></div>
-      <div class="form-group"><label>Lokasi Asal</label><select name="lokasi_asal_id">${locationSelectHtml()}</select></div>
-      <div class="form-group"><label>Lokasi Tujuan</label><select name="lokasi_tujuan_id">${locationSelectHtml()}</select></div>
+      <div class="form-group"><label>Lokasi Asal (Opsional, otomatis dari lokasi alat)</label>${locationComboInputHtml('lokasi_asal_id', '', false, 'Kosongkan untuk mengikuti lokasi alat saat ini')}</div>
+      <div class="form-group"><label>Lokasi Tujuan *</label>${locationComboInputHtml('lokasi_tujuan_id', '', true, 'Ketik atau pilih, mis: OK 1, OK 2')}</div>
       <div class="form-group"><label>Kondisi Setelah Mutasi</label><select name="kondisi_sesudah"><option>Baik</option><option>Rusak Ringan</option></select></div>
       <div class="form-group"><label>Catatan Mutasi</label><input name="catatan" /></div>
       <button type="submit" class="btn btn-primary btn-block">Proses Mutasi</button>
@@ -915,7 +968,7 @@ function openLoanModal() {
       <div class="form-group"><label>Pilih Alat</label><select name="asset_id">${assetSelectHtml()}</select></div>
       <div class="form-group"><label>Nama Peminjam</label><input name="nama_peminjam" required /></div>
       <div class="form-group"><label>Unit Peminjam</label><input name="unit_peminjam" required /></div>
-      <div class="form-group"><label>Lokasi Tujuan</label><select name="lokasi_tujuan_id">${locationSelectHtml()}</select></div>
+      <div class="form-group"><label>Lokasi Tujuan</label>${locationComboInputHtml('lokasi_tujuan_id', '', false, 'Ketik atau pilih, mis: OK 1, OK 2')}</div>
       <div class="form-group"><label>Rencana Tanggal Kembali</label><input type="date" name="rencana_kembali" required /></div>
       <button type="submit" class="btn btn-primary btn-block">Simpan Peminjaman</button>
     </form>
@@ -939,7 +992,7 @@ function openUsageModal() {
   openModal('Catat Riwayat Penggunaan Alat', `
     <form id="formUsage">
       <div class="form-group"><label>Pilih Alat</label><select name="asset_id">${assetSelectHtml()}</select></div>
-      <div class="form-group"><label>Lokasi Penggunaan</label><select name="location_id">${locationSelectHtml()}</select></div>
+      <div class="form-group"><label>Lokasi Penggunaan *</label>${locationComboInputHtml('location_id', '', true, 'Ketik atau pilih, mis: OK 1, OK 2')}</div>
       <div class="form-group"><label>Waktu Mulai</label><input type="time" name="waktu_mulai" required /></div>
       <div class="form-group"><label>Waktu Selesai</label><input type="time" name="waktu_selesai" required /></div>
       <div class="form-group"><label>Keperluan / Tindakan Anestesi</label><input name="keperluan" required /></div>
@@ -960,7 +1013,7 @@ function openRequirementModal() {
   const catOpts = STATE.data.categories.map(c => `<option value="${c.category_id}">${c.nama_kategori}</option>`).join('');
   openModal('Tetapkan Standar Kebutuhan Alat', `
     <form id="formReq">
-      <div class="form-group"><label>Lokasi / Ruangan</label><select name="location_id">${locationSelectHtml()}</select></div>
+      <div class="form-group"><label>Lokasi / Ruangan *</label>${locationComboInputHtml('location_id', '', true, 'Ketik atau pilih, mis: OK 1, OK 2')}</div>
       <div class="form-group"><label>Kategori</label><select name="category_id">${catOpts}</select></div>
       <div class="form-group"><label>Nama Jenis Alat</label><input name="nama_jenis_alat" required /></div>
       <div class="form-group"><label>Jumlah Kebutuhan Standar</label><input type="number" name="jumlah_kebutuhan" min="1" required /></div>
