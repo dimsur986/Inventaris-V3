@@ -23,8 +23,114 @@ let STATE = {
   },
   assetPage: 1,
   assetPageSize: 10,
-  qrScanner: null
+  qrScanner: null,
+  charts: {}
 };
+
+// ==========================================
+// UI HELPERS: TOAST, LOADING, GRAFIK
+// ==========================================
+
+const TOAST_ICONS = { success: '✓', error: '✕', warning: '!', info: 'i' };
+
+function showToast(message, type = 'success', duration = 4000) {
+  let box = document.getElementById('toastContainer');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'toastContainer';
+    box.setAttribute('aria-live', 'polite');
+    document.body.appendChild(box);
+  }
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  toast.innerHTML = `<span class="toast-icon">${TOAST_ICONS[type] || 'i'}</span><span class="toast-msg"></span><button class="toast-close" aria-label="Tutup">&times;</button>`;
+  toast.querySelector('.toast-msg').textContent = message || '';
+  const remove = () => { toast.classList.add('leaving'); setTimeout(() => toast.remove(), 250); };
+  toast.querySelector('.toast-close').addEventListener('click', remove);
+  box.appendChild(toast);
+  if (duration) setTimeout(remove, duration);
+}
+
+// Tampilkan pesan dari respons Apps Script ({ success, message })
+function notify(res) {
+  showToast(res.message || (res.success ? 'Berhasil.' : 'Terjadi kesalahan.'), res.success ? 'success' : 'error');
+}
+
+// Nonaktifkan tombol + spinner saat memproses
+function setLoading(btn, on, text) {
+  if (!btn) return;
+  if (on) {
+    if (btn.dataset.loading) return;
+    btn.dataset.loading = '1';
+    btn.dataset.label = btn.innerHTML;
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+    btn.innerHTML = `<span class="spinner"></span>${text || 'Memproses...'}`;
+  } else if (btn.dataset.loading) {
+    delete btn.dataset.loading;
+    btn.disabled = false;
+    btn.classList.remove('is-loading');
+    btn.innerHTML = btn.dataset.label;
+  }
+}
+
+// Semua form (login & modal) otomatis masuk state loading saat disubmit,
+// lalu dilepas otomatis ketika apiCall() selesai.
+let pendingRequests = 0;
+const busyButtons = new Set();
+document.addEventListener('submit', e => {
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) { setLoading(btn, true, 'Menyimpan...'); busyButtons.add(btn); }
+}, true);
+function releaseBusyButtons() {
+  busyButtons.forEach(b => setLoading(b, false));
+  busyButtons.clear();
+}
+
+function drawChart(id, config) {
+  if (STATE.charts[id]) STATE.charts[id].destroy();
+  STATE.charts[id] = new Chart(document.getElementById(id), config);
+}
+
+function renderCharts(assetsForCondition, assetsForLocation) {
+  if (typeof Chart === 'undefined') return;
+
+  // a) Doughnut: kondisi alat
+  const conds = ['Baik', 'Rusak Ringan', 'Rusak Berat'];
+  drawChart('chartCondition', {
+    type: 'doughnut',
+    data: {
+      labels: conds,
+      datasets: [{
+        data: conds.map(c => assetsForCondition.filter(a => a.kondisi === c).length),
+        backgroundColor: ['#0D9488', '#F59E0B', '#DC2626'],
+        borderColor: '#fff', borderWidth: 3
+      }]
+    },
+    options: { responsive: true, maintainAspectRatio: false, cutout: '62%', plugins: { legend: { position: 'bottom' } } }
+  });
+
+  // b) Bar horizontal: total inventaris per lokasi
+  const locs = STATE.data.locations;
+  document.getElementById('chartLocation').parentElement.style.height = Math.max(320, locs.length * 36 + 60) + 'px';
+  drawChart('chartLocation', {
+    type: 'bar',
+    data: {
+      labels: locs.map(l => l.nama_lokasi),
+      datasets: [{
+        label: 'Total alat',
+        data: locs.map(l => assetsForLocation.filter(a => a.location_id === l.location_id).length),
+        backgroundColor: '#1769B5', borderRadius: 6, maxBarThickness: 26
+      }]
+    },
+    options: {
+      indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: { x: { beginAtZero: true, ticks: { precision: 0 } }, y: { grid: { display: false } } }
+    }
+  });
+}
 
 // ==========================================
 // INITIALIZATION & ROUTING
@@ -58,6 +164,10 @@ function bindEvents() {
     document.getElementById('sidebar').classList.toggle('open');
   });
 
+  document.getElementById('sidebarOverlay').addEventListener('click', () => {
+    document.getElementById('sidebar').classList.remove('open');
+  });
+
   // Navigasi Tab
   document.querySelectorAll('.nav-item').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -66,7 +176,7 @@ function bindEvents() {
       btn.classList.add('active');
       const tabId = btn.getAttribute('data-tab');
       document.getElementById('tab-' + tabId).classList.remove('hidden');
-      document.getElementById('pageTitle').textContent = btn.textContent;
+      document.getElementById('pageTitle').textContent = btn.querySelector('.nav-label').textContent;
       document.getElementById('sidebar').classList.remove('open');
     });
   });
@@ -91,6 +201,8 @@ function bindEvents() {
   document.getElementById('btnOpenAddLoan').addEventListener('click', openLoanModal);
   document.getElementById('btnOpenAddUsage').addEventListener('click', openUsageModal);
   document.getElementById('btnOpenAddReq').addEventListener('click', openRequirementModal);
+  document.getElementById('btnOpenAddUser').addEventListener('click', openUserModal);
+  document.getElementById('userSearch').addEventListener('input', renderUsersTable);
 
   // QR Tools
   document.getElementById('qrAssetSelect').addEventListener('change', generateSelectedAssetQR);
@@ -104,6 +216,8 @@ function bindEvents() {
 // ==========================================
 
 async function apiCall(action, payload = {}) {
+  pendingRequests++;
+  document.body.classList.add('is-loading');
   const indicator = document.getElementById('syncIndicator');
   if (indicator) {
     indicator.textContent = 'Memproses...';
@@ -128,6 +242,10 @@ async function apiCall(action, payload = {}) {
       indicator.className = 'badge badge-danger';
     }
     throw err;
+  } finally {
+    pendingRequests--;
+    if (!pendingRequests) document.body.classList.remove('is-loading');
+    releaseBusyButtons();
   }
 }
 
@@ -168,13 +286,24 @@ function showAppShell() {
   document.getElementById('appShell').classList.remove('hidden');
   document.getElementById('currentUserName').textContent = STATE.user.nama_lengkap;
   document.getElementById('currentUserRole').textContent = STATE.user.role?.nama_role || '';
+  document.getElementById('navGroupAdmin').classList.toggle('hidden', !isAdmin());
 }
 
-async function loadAllData() {
-  const res = await apiCall('getInitialData');
+async function loadAllData(evt) {
+  const btn = document.getElementById('btnRefreshData');
+  setLoading(btn, true, 'Memuat...');
+  let res;
+  try {
+    res = await apiCall('getInitialData');
+  } catch (err) {
+    showToast('Gagal memuat data. Periksa koneksi internet Anda.', 'error');
+    return;
+  } finally {
+    setLoading(btn, false);
+  }
   if (!res.success) {
-    alert(res.message);
-    if (res.message.includes('Sesi')) handleLogout();
+    showToast(res.message, 'error');
+    if (String(res.message).includes('Sesi')) handleLogout();
     return;
   }
   STATE.data = res.data;
@@ -188,6 +317,8 @@ async function loadAllData() {
   renderLoansTable();
   renderUsageTable();
   renderRequirementsTable();
+  renderUsersTable();
+  if (evt && evt.type === 'click') showToast('Data berhasil diperbarui.', 'success', 2500);
 }
 
 // ==========================================
@@ -263,15 +394,10 @@ function renderDashboard() {
     </div>
   `).join('');
 
-  // Tabel lokasi
-  const locRows = STATE.data.locations.map(l => {
-    const inLoc = STATE.data.assets.filter(a => a.location_id === l.location_id);
-    const av = inLoc.filter(a => a.status_operasional === 'Tersedia').length;
-    const use = inLoc.filter(a => a.status_operasional === 'Digunakan').length;
-    const bad = inLoc.filter(a => String(a.kondisi).startsWith('Rusak') || a.status_operasional === 'Dalam Perbaikan').length;
-    return `<tr><td><strong>${l.nama_lokasi}</strong></td><td>${inLoc.length}</td><td>${av}</td><td>${use}</td><td>${bad}</td></tr>`;
-  }).join('');
-  document.querySelector('#dashLocationTable tbody').innerHTML = locRows;
+  // Grafik (donut mengabaikan filter kondisi; bar lokasi mengabaikan filter lokasi)
+  const byCond = STATE.data.assets.filter(a => (!locF || a.location_id === locF) && (!catF || a.category_id === catF));
+  const byLoc = STATE.data.assets.filter(a => (!catF || a.category_id === catF) && (!condF || a.kondisi === condF));
+  renderCharts(byCond, byLoc);
 
   // Alert panel
   const alerts = [];
@@ -493,7 +619,7 @@ function startQrScanner() {
         openAssetDetailModal(assetId);
       }
     }
-  ).catch(err => alert('Kamera tidak dapat diakses: ' + err));
+  ).catch(err => showToast('Kamera tidak dapat diakses: ' + err, 'error', 6000));
 }
 
 function stopQrScanner() {
@@ -556,7 +682,7 @@ function closeModal() {
 
 function openAssetDetailModal(assetId) {
   const a = STATE.data.assets.find(x => x.asset_id === assetId);
-  if (!a) return alert('Alat tidak ditemukan.');
+  if (!a) return showToast('Alat tidak ditemukan.', 'error');
   openModal(`Detail Inventaris: ${a.nama_alat}`, `
     <table class="data-table">
       <tr><th>ID Sistem</th><td>${a.asset_id}</td></tr>
@@ -614,7 +740,7 @@ function openAssetFormModal(editAssetId = null) {
     const fd = Object.fromEntries(new FormData(e.target).entries());
     if (editAssetId) fd.asset_id = editAssetId;
     const res = await apiCall(editAssetId ? 'updateAsset' : 'createAsset', { data: fd });
-    alert(res.message);
+    notify(res);
     if (res.success) { closeModal(); loadAllData(); }
   });
 }
@@ -642,7 +768,7 @@ function openCalibrationModal() {
   document.getElementById('formCal').addEventListener('submit', async e => {
     e.preventDefault();
     const res = await apiCall('createCalibration', { data: Object.fromEntries(new FormData(e.target).entries()) });
-    alert(res.message);
+    notify(res);
     if (res.success) { closeModal(); loadAllData(); }
   });
 }
@@ -667,7 +793,7 @@ function openMaintenanceModal() {
   document.getElementById('formMnt').addEventListener('submit', async e => {
     e.preventDefault();
     const res = await apiCall('createMaintenance', { data: Object.fromEntries(new FormData(e.target).entries()) });
-    alert(res.message);
+    notify(res);
     if (res.success) { closeModal(); loadAllData(); }
   });
 }
@@ -686,7 +812,7 @@ function openTransferModal() {
   document.getElementById('formTrf').addEventListener('submit', async e => {
     e.preventDefault();
     const res = await apiCall('createTransfer', { data: Object.fromEntries(new FormData(e.target).entries()) });
-    alert(res.message);
+    notify(res);
     if (res.success) { closeModal(); loadAllData(); }
   });
 }
@@ -705,7 +831,7 @@ function openLoanModal() {
   document.getElementById('formLoan').addEventListener('submit', async e => {
     e.preventDefault();
     const res = await apiCall('createLoan', { data: Object.fromEntries(new FormData(e.target).entries()) });
-    alert(res.message);
+    notify(res);
     if (res.success) { closeModal(); loadAllData(); }
   });
 }
@@ -713,7 +839,7 @@ function openLoanModal() {
 async function processReturnLoan(loanId) {
   if (!confirm('Konfirmasi pengembalian alat dalam kondisi baik?')) return;
   const res = await apiCall('returnLoan', { data: { loan_id: loanId, kondisi_kembali: 'Baik' } });
-  alert(res.message);
+  notify(res);
   if (res.success) loadAllData();
 }
 
@@ -733,7 +859,7 @@ function openUsageModal() {
   document.getElementById('formUsage').addEventListener('submit', async e => {
     e.preventDefault();
     const res = await apiCall('createUsageLog', { data: Object.fromEntries(new FormData(e.target).entries()) });
-    alert(res.message);
+    notify(res);
     if (res.success) { closeModal(); loadAllData(); }
   });
 }
@@ -754,8 +880,98 @@ function openRequirementModal() {
   document.getElementById('formReq').addEventListener('submit', async e => {
     e.preventDefault();
     const res = await apiCall('saveRequirement', { data: Object.fromEntries(new FormData(e.target).entries()) });
-    alert(res.message);
+    notify(res);
     if (res.success) { closeModal(); loadAllData(); }
+  });
+}
+
+// ==========================================
+// MANAJEMEN USER
+// ==========================================
+
+// Role yang boleh mengelola user. Sesuaikan dengan nama role di sheet ROLES.
+function isAdmin() {
+  return /admin/i.test(STATE.user?.role?.nama_role || STATE.user?.role_id || '');
+}
+
+function escapeHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Daftar role pada form. Sesuaikan role_id & label dengan data di backend.
+const USER_ROLE_OPTIONS = [
+  { value: 'ROLE-ADMIN', label: 'Administrator' },
+  { value: 'ROLE-PETUGAS', label: 'Petugas Inventaris' },
+  { value: 'ROLE-TEKNISI', label: 'Teknisi / Elektromedis' },
+  { value: 'ROLE-VIEWER', label: 'Viewer (hanya lihat)' }
+];
+
+function renderUsersTable() {
+  const tbody = document.querySelector('#usersTable tbody');
+  if (!tbody) return;
+  const q = document.getElementById('userSearch').value.toLowerCase();
+  const rows = (STATE.data.users || []).filter(u =>
+    !q || `${u.nama_lengkap} ${u.username}`.toLowerCase().includes(q));
+
+  tbody.innerHTML = rows.length ? rows.map(u => {
+    const role = u.role?.nama_role || u.nama_role || u.role_id || '-';
+    const status = u.status || (u.aktif === false ? 'Nonaktif' : 'Aktif');
+    return `<tr>
+      <td><strong>${escapeHtml(u.nama_lengkap)}</strong></td>
+      <td>${escapeHtml(u.username)}</td>
+      <td>${escapeHtml(role)}</td>
+      <td>${escapeHtml(u.unit || '-')}</td>
+      <td><span class="badge ${/nonaktif/i.test(status) ? 'badge-danger' : 'badge-success'}">${escapeHtml(status)}</span></td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="5">Belum ada data user.</td></tr>';
+}
+
+function openUserModal() {
+  if (!isAdmin()) return showToast('Hanya administrator yang dapat menambah user.', 'error');
+
+  const roleOpts = USER_ROLE_OPTIONS.map(r => `<option value="${r.value}">${r.label}</option>`).join('');
+  openModal('Tambah User Baru', `
+    <form id="formUser" autocomplete="off">
+      <div class="form-group"><label>Nama Lengkap *</label><input name="nama_lengkap" required /></div>
+      <div class="form-group"><label>Username *</label><input name="username" placeholder="mis. budi.santoso" required /></div>
+      <div class="form-group"><label>Role *</label><select name="role_id">${roleOpts}</select></div>
+      <div class="form-group"><label>Unit / Jabatan</label><input name="unit" placeholder="mis. IBS, ICU" /></div>
+      <div class="form-group"><label>Password *</label><input type="password" name="password" minlength="8" autocomplete="new-password" required />
+        <small class="text-muted">Minimal 8 karakter, kombinasi huruf dan angka.</small></div>
+      <div class="form-group"><label>Konfirmasi Password *</label><input type="password" name="password2" autocomplete="new-password" required /></div>
+      <div id="userFormError" class="alert-error hidden"></div>
+      <button type="submit" class="btn btn-primary btn-block">Simpan User</button>
+    </form>
+  `);
+
+  document.getElementById('formUser').addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target).entries());
+    const errBox = document.getElementById('userFormError');
+    errBox.classList.add('hidden');
+
+    const fail = msg => {
+      errBox.textContent = msg;
+      errBox.classList.remove('hidden');
+      releaseBusyButtons(); // tombol sudah masuk state loading oleh handler submit global
+    };
+
+    fd.nama_lengkap = fd.nama_lengkap.trim();
+    fd.username = fd.username.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{4,30}$/.test(fd.username)) return fail('Username harus 4–30 karakter (huruf, angka, titik, garis bawah, strip).');
+    if ((STATE.data.users || []).some(u => String(u.username).toLowerCase() === fd.username)) return fail('Username sudah digunakan.');
+    if (fd.password.length < 8 || !/[A-Za-z]/.test(fd.password) || !/\d/.test(fd.password)) return fail('Password minimal 8 karakter dan harus mengandung huruf serta angka.');
+    if (fd.password !== fd.password2) return fail('Konfirmasi password tidak sama.');
+    delete fd.password2;
+
+    try {
+      const res = await apiCall('createUser', { data: fd });
+      notify(res);
+      if (res.success) { closeModal(); loadAllData(); }
+      else { errBox.textContent = res.message || 'Gagal menyimpan user.'; errBox.classList.remove('hidden'); }
+    } catch (err) {
+      fail('Tidak dapat terhubung ke server.');
+    }
   });
 }
 
@@ -771,10 +987,11 @@ function exportToExcel(datasetKey, filename) {
     REQUIREMENTS: STATE.data.requirements
   };
   const rows = mapKey[datasetKey] || [];
-  if (!rows.length) return alert('Data kosong untuk diekspor.');
+  if (!rows.length) return showToast('Data kosong untuk diekspor.', 'warning');
 
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, datasetKey);
   XLSX.writeFile(wb, `${filename}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  showToast('File Excel berhasil diunduh.');
 }
