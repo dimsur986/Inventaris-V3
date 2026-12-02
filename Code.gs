@@ -6,7 +6,7 @@
  *
  * PERUBAHAN UTAMA v3
  *  1. Hak akses admin kini berbasis kolom ROLES.can_manage_users (bukan regex nama role).
- *     Bila kolom itu BELUM ada, sementara dipakai role_id persis 'ROLE-ADMIN'.
+ *     Bila kolom itu BELUM ada, sementara dipakai role_id persis 'ROL-01'.
  *  2. Password memakai PBKDF2-HMAC-SHA256 ("v2$iterasi$hex"). Hash lama (SHA-256 polos)
  *     tetap bisa login dan otomatis di-upgrade saat login berhasil.
  *  3. Token memuat versi password (tv): ganti/reset password otomatis mematikan token lama.
@@ -24,7 +24,7 @@
  *
  * KOLOM BARU (opsional, tambahkan di sheet bila ingin memakai fiturnya)
  *  - ROLES: can_manage_users (wajib disarankan), can_transfer, can_loan, can_maintenance,
- *           can_calibrate, can_manage_requirements (bila kolom tidak ada -> fallback ke
+ *           can_calibrate, can_manage_requirements, can_create_asset (bila kolom tidak ada -> fallback ke
  *           can_create / can_edit seperti sebelumnya)
  *  - USERS: must_change_password
  *  - ASSETS: public_token
@@ -49,7 +49,7 @@ const SHEET_NAMES = {
 
 const TZ = 'Asia/Jakarta';
 const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;          // 8 jam
-const LEGACY_ADMIN_ROLE_ID = 'ROLE-ADMIN';         // fallback sementara bila kolom can_manage_users belum ada
+const LEGACY_ADMIN_ROLE_ID = 'ROL-01';         // fallback sementara bila kolom can_manage_users belum ada
 const LOGIN_MAX_ATTEMPTS = 5;
 const LOGIN_LOCK_SECONDS = 5 * 60;
 const PW_ITERATIONS_DEFAULT = 2000;                // naikkan lewat Script Property PW_ITERATIONS (lihat benchmarkPasswordHash)
@@ -61,7 +61,7 @@ const GET_ALLOWED_ACTIONS = ['getPublicAssetByQR'];
 // Izin per action. Kunci pertama yang KOLOMNYA ADA di sheet ROLES dipakai; bila tidak ada
 // satupun, akses ditolak. Dengan begitu kolom spesifik bersifat opsional (fallback ke yang lama).
 const ACTION_PERMISSIONS = {
-  createAsset:       ['can_create'],
+  createAsset:       ['can_create_asset', 'can_create'],
   updateAsset:       ['can_edit'],
   deactivateAsset:   ['can_delete'],
   createTransfer:    ['can_transfer', 'can_create'],
@@ -638,6 +638,7 @@ function loginUser(username, password) {
         console.error('UPGRADE_HASH_FAILURE: ' + (err && err.stack ? err.stack : err));
       }
     }
+    try { setUserLastLogin_(user.user_id); } catch (err) { console.error('LAST_LOGIN_FAILURE: ' + err); }
     writeAuditLog(user.user_id, user.role_id, 'LOGIN', 'USERS', user.user_id, 'Login berhasil ke sistem AAMS');
   });
 
@@ -726,35 +727,47 @@ function requireUserAdmin_(session) {
 
 function getInitialData(session) {
   const isAdmin = canManageUsers_(session.role);
-  return {
-    success: true,
-    data: {
-      locations: getSheetObjects(SHEET_NAMES.LOCATIONS),
-      categories: getSheetObjects(SHEET_NAMES.CATEGORIES),
-      assets: getSheetObjects(SHEET_NAMES.ASSETS).filter(a => isActive_(a.status_aktif)),
-      calibrations: getSheetObjects(SHEET_NAMES.CALIBRATION),
-      maintenances: getSheetObjects(SHEET_NAMES.MAINTENANCE),
-      transfers: getSheetObjects(SHEET_NAMES.TRANSFERS),
-      loans: getSheetObjects(SHEET_NAMES.LOANS),
-      usage_logs: getSheetObjects(SHEET_NAMES.USAGE),
-      requirements: getSheetObjects(SHEET_NAMES.REQUIREMENTS),
-      notifications: getSheetObjects(SHEET_NAMES.NOTIFICATIONS),
-      // Tidak pernah mengirim password_hash/salt. username & status hanya untuk admin.
-      users: getSheetObjects(SHEET_NAMES.USERS).map(u => {
-        const item = {
-          user_id: u.user_id,
-          nama_lengkap: u.nama_lengkap,
-          unit_tugas: u.unit_tugas,
-          role_id: u.role_id
-        };
-        if (isAdmin) {
-          item.username = u.username;
-          item.status_aktif = u.status_aktif;
-        }
-        return item;
-      })
-    }
+  const u = session.user;
+  const allUsers = getSheetObjects(SHEET_NAMES.USERS);
+  const meRow = allUsers.find(x => sameId_(x.user_id, u.user_id)) || {};
+  const data = {
+    // Profil & role terbaru, supaya frontend selalu sinkron dengan sheet USERS/ROLES.
+    me: {
+      user_id: u.user_id,
+      username: u.username,
+      nama_lengkap: u.nama_lengkap,
+      unit_tugas: meRow.unit_tugas || '',
+      role: session.role
+    },
+    locations: getSheetObjects(SHEET_NAMES.LOCATIONS),
+    categories: getSheetObjects(SHEET_NAMES.CATEGORIES),
+    assets: getSheetObjects(SHEET_NAMES.ASSETS).filter(a => isActive_(a.status_aktif)),
+    calibrations: getSheetObjects(SHEET_NAMES.CALIBRATION),
+    maintenances: getSheetObjects(SHEET_NAMES.MAINTENANCE),
+    transfers: getSheetObjects(SHEET_NAMES.TRANSFERS),
+    loans: getSheetObjects(SHEET_NAMES.LOANS),
+    usage_logs: getSheetObjects(SHEET_NAMES.USAGE),
+    requirements: getSheetObjects(SHEET_NAMES.REQUIREMENTS),
+    notifications: getSheetObjects(SHEET_NAMES.NOTIFICATIONS),
+    // Tidak pernah mengirim password_hash/salt. username, NIP & status hanya untuk admin.
+    users: allUsers.map(x => {
+      const item = {
+        user_id: x.user_id,
+        nama_lengkap: x.nama_lengkap,
+        unit_tugas: x.unit_tugas,
+        role_id: x.role_id
+      };
+      if (isAdmin) {
+        item.username = x.username;
+        item.nip = x.nip;
+        item.status_aktif = x.status_aktif;
+      }
+      return item;
+    })
   };
+  // Daftar role dipakai halaman Manajemen User (dropdown & label role).
+  if (isAdmin) data.roles = getSheetObjects(SHEET_NAMES.ROLES);
+  return { success: true, data: data };
 }
 
 function enforcePublicRateLimit_() {

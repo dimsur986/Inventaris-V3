@@ -82,6 +82,29 @@ function countActiveAdmins_() {
   }).length;
 }
 
+// Update kolom last_login (best-effort, dipanggil dari loginUser di dalam lock)
+function setUserLastLogin_(userId) {
+  const rec = getUserRecord_(userId);
+  if (!rec) return;
+  const col = rec.headers.indexOf('last_login');
+  if (col === -1) return;
+  const cell = rec.sheet.getRange(rec.rowIndex + 1, col + 1);
+  cell.setNumberFormat('@');
+  cell.setValue(Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss'));
+}
+
+// Tambahkan kolom yang dibutuhkan backend ke sheet USERS bila belum ada.
+function ensureUsersColumns_() {
+  const sheet = getSheet_(SHEET_NAMES.USERS);
+  const headers = getHeaders_(SHEET_NAMES.USERS);
+  ['must_change_password', 'created_by'].forEach(name => {
+    if (headers.indexOf(name) === -1) {
+      sheet.getRange(1, headers.length + 1).setValue(name);
+      headers.push(name);
+    }
+  });
+}
+
 // ==========================================
 // ENDPOINT MANAJEMEN USER (DIPANGGIL ROUTER)
 // ==========================================
@@ -102,6 +125,8 @@ function createUser(data, adminUser) {
   assertRowExists_(SHEET_NAMES.ROLES, 'role_id', roleId, 'Role');
 
   const unitTugas = str_(data.unit_tugas || data.unit, 'Unit tugas', 100);
+  const nip = str_(data.nip, 'NIP', 30);
+  ensureUsersColumns_();
 
   // Cek duplikasi username
   if (getUserRecord_(username)) {
@@ -118,6 +143,7 @@ function createUser(data, adminUser) {
     user_id: newId,
     username: username,
     nama_lengkap: nama,
+    nip: nip,
     password_hash: hash,
     salt: salt,
     role_id: roleId,
@@ -130,7 +156,7 @@ function createUser(data, adminUser) {
 
   // Susun baris mengikuti urutan header sheet USERS
   const row = headers.map(h => (record[h] !== undefined ? record[h] : ''));
-  const textCols = ['username', 'password_hash', 'salt']
+  const textCols = ['username', 'nip', 'password_hash', 'salt']
     .map(colName => headers.indexOf(colName))
     .filter(idx => idx !== -1);
 
@@ -250,9 +276,10 @@ function changePassword(data, user) {
  * mengatur password awal akun Admin di sheet USERS.
  */
 function bootstrapSetPassword() {
-  const TARGET_USERNAME = 'admin';        // <-- SESUAIKAN dengan username admin di sheet USERS
+  const TARGET_USERNAME = 'admin.aams';   // <-- SESUAIKAN dengan username admin di sheet USERS
   const INITIAL_PASSWORD = 'Admin1234';   // <-- SESUAIKAN password awal (min 8 karakter, huruf+angka)
 
+  ensureUsersColumns_();   // pastikan kolom must_change_password & created_by ada
   const rec = getUserRecord_(TARGET_USERNAME);
   if (!rec) {
     throw new Error('Username "' + TARGET_USERNAME + '" tidak ditemukan di sheet USERS.');
@@ -265,3 +292,78 @@ function bootstrapSetPassword() {
   Logger.log('Berhasil! Password untuk "' + TARGET_USERNAME + '" telah diatur. Wajib ganti password saat login pertama.');
 }
 
+
+/**
+ * Jalankan SEKALI dari editor Apps Script pada spreadsheet yang skemanya masih draft.
+ * - USERS : menambah must_change_password & created_by
+ * - ROLES : menambah kolom izin per-aksi (can_manage_users, can_create_asset, can_transfer,
+ *           can_loan, can_maintenance, can_calibrate, can_manage_requirements) dengan nilai awal
+ *           yang mengikuti deskripsi tiap role. Kolom yang sudah ada TIDAK ditimpa.
+ * Setelah dijalankan, sesuaikan nilai TRUE/FALSE di sheet ROLES bila perlu.
+ */
+function setupSchema() {
+  ensureUsersColumns_();
+
+  const defaults = {
+    // [can_manage_users, can_create_asset, can_transfer, can_loan, can_maintenance, can_calibrate, can_manage_requirements]
+    'ROL-01': [true,  true,  true,  true,  true,  true,  true ],
+    'ROL-02': [false, false, false, false, false, false, false],
+    'ROL-03': [false, true,  true,  true,  false, false, true ],
+    'ROL-04': [false, false, true,  true,  true,  false, true ],
+    'ROL-05': [false, false, false, false, true,  false, false],
+    'ROL-06': [false, false, false, false, true,  false, false],
+    'ROL-07': [false, false, false, false, false, true,  false]
+  };
+  const newCols = ['can_manage_users', 'can_create_asset', 'can_transfer', 'can_loan', 'can_maintenance', 'can_calibrate', 'can_manage_requirements'];
+
+  const sheet = getSheet_(SHEET_NAMES.ROLES);
+  const headers = getHeaders_(SHEET_NAMES.ROLES);
+  const added = [];
+  newCols.forEach(name => {
+    if (headers.indexOf(name) === -1) {
+      sheet.getRange(1, headers.length + 1).setValue(name);
+      headers.push(name);
+      added.push(name);
+    }
+  });
+
+  const values = sheet.getDataRange().getValues();
+  const iRole = headers.indexOf('role_id');
+  for (let r = 1; r < values.length; r++) {
+    const def = defaults[String(values[r][iRole]).trim()] || [false, false, false, false, false, false, false];
+    newCols.forEach((name, k) => {
+      if (added.indexOf(name) === -1) return;   // jangan timpa kolom yang sudah ada
+      sheet.getRange(r + 1, headers.indexOf(name) + 1).setValue(def[k]);
+    });
+  }
+  Logger.log('Skema siap. Kolom ROLES ditambahkan: ' + (added.join(', ') || '(tidak ada, sudah lengkap)'));
+}
+
+/**
+ * OPSIONAL (hardening QR publik). Membuat kolom public_token di ASSETS dan mengisi token acak
+ * untuk aset yang belum punya. Setelah ini QR publik wajib membawa token (&t=...), sehingga ID
+ * aset tidak bisa ditebak. QR lama yang sudah dicetak harus dicetak ulang dari menu QR Code.
+ */
+function enablePublicQrTokens() {
+  const sheet = getSheet_(SHEET_NAMES.ASSETS);
+  const headers = getHeaders_(SHEET_NAMES.ASSETS);
+  let col = headers.indexOf('public_token');
+  if (col === -1) {
+    col = headers.length;
+    sheet.getRange(1, col + 1).setValue('public_token');
+  }
+  const last = sheet.getLastRow();
+  if (last < 2) return;
+  const iId = headers.indexOf('asset_id');
+  const ids = sheet.getRange(2, iId + 1, last - 1, 1).getValues();
+  const toks = sheet.getRange(2, col + 1, last - 1, 1).getValues();
+  let n = 0;
+  for (let i = 0; i < ids.length; i++) {
+    if (String(ids[i][0]).trim() && !String(toks[i][0]).trim()) {
+      toks[i][0] = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+      n++;
+    }
+  }
+  sheet.getRange(2, col + 1, toks.length, 1).setNumberFormat('@').setValues(toks);
+  Logger.log('Token QR dibuat untuk ' + n + ' aset.');
+}

@@ -136,9 +136,10 @@ function renderCharts(assetsForCondition, assetsForLocation) {
 document.addEventListener('DOMContentLoaded', () => {
   const urlParams = new URLSearchParams(window.location.search);
   const qrAssetId = urlParams.get('qr');
+  const qrToken = urlParams.get('t') || '';
 
   if (qrAssetId) {
-    renderPublicQrPage(qrAssetId);
+    renderPublicQrPage(qrAssetId, qrToken);
     return;
   }
 
@@ -202,7 +203,9 @@ function bindEvents() {
   document.getElementById('userSearch').addEventListener('input', renderUsersTable);
 
   document.getElementById('qrAssetSelect').addEventListener('change', generateSelectedAssetQR);
-  document.getElementById('btnPrintQr').addEventListener('click', () => window.print());
+  document.getElementById('btnPrintQr').addEventListener('click', printQrLabel);
+  window.addEventListener('afterprint', () => document.body.classList.remove('print-qr'));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
   document.getElementById('btnStartScan').addEventListener('click', startQrScanner);
   document.getElementById('btnStopScan').addEventListener('click', stopQrScanner);
 }
@@ -371,6 +374,7 @@ function showAppShell() {
   document.getElementById('currentUserName').textContent = STATE.user?.nama_lengkap || '-';
   document.getElementById('currentUserRole').textContent = STATE.user?.role?.nama_role || STATE.user?.role_id || '';
   document.getElementById('navGroupAdmin').classList.toggle('hidden', !isAdmin());
+  applyPermissions();
 }
 
 async function loadAllData(evt) {
@@ -396,6 +400,11 @@ async function loadAllData(evt) {
     return;
   }
   STATE.data = res.data;
+  if (res.data.me) {          // sinkronkan profil & role terbaru dari server
+    STATE.user = res.data.me;
+    localStorage.setItem('aams_user', JSON.stringify(STATE.user));
+    showAppShell();
+  }
   populateFilterDropdowns();
   renderDashboard();
   renderAssetsTable();
@@ -431,9 +440,9 @@ function getAssetName(id) {
 
 function populateFilterDropdowns() {
   const locOptions = '<option value="">Semua Lokasi</option>' +
-    STATE.data.locations.map(l => `<option value="${l.location_id}">${l.nama_lokasi}</option>`).join('');
+    STATE.data.locations.map(l => `<option value="${esc(l.location_id)}">${esc(l.nama_lokasi)}</option>`).join('');
   const catOptions = '<option value="">Semua Kategori</option>' +
-    STATE.data.categories.map(c => `<option value="${c.category_id}">${c.nama_kategori}</option>`).join('');
+    STATE.data.categories.map(c => `<option value="${esc(c.category_id)}">${esc(c.nama_kategori)}</option>`).join('');
 
   document.getElementById('dashFilterLocation').innerHTML = locOptions;
   document.getElementById('assetFilterLocation').innerHTML = locOptions;
@@ -441,7 +450,7 @@ function populateFilterDropdowns() {
   document.getElementById('assetFilterCategory').innerHTML = catOptions;
 
   document.getElementById('qrAssetSelect').innerHTML = '<option value="">-- Pilih Alat --</option>' +
-    STATE.data.assets.map(a => `<option value="${a.asset_id}">${a.nomor_inventaris} -${a.nama_alat}</option>`).join('');
+    STATE.data.assets.map(a => `<option value="${esc(a.asset_id)}">${esc(a.nomor_inventaris)} — ${esc(a.nama_alat)}</option>`).join('');
 }
 
 function renderDashboard() {
@@ -462,7 +471,10 @@ function renderDashboard() {
   const dipinjam = filtered.filter(a => a.status_operasional === 'Dipinjam').length;
   const rusak = filtered.filter(a => String(a.kondisi).startsWith('Rusak')).length;
   const perbaikan = filtered.filter(a => a.status_operasional === 'Dalam Perbaikan').length;
-  const calDue = STATE.data.calibrations.filter(c => ['Terlambat', 'H-7', 'H-14', 'H-30'].includes(c.status_kalibrasi)).length;
+  const CAL_DUE = ['Terlambat', 'H-7', 'H-14', 'H-30'];
+  const activeIds = new Set(STATE.data.assets.map(a => a.asset_id));
+  const latestCals = Object.values(latestByAsset(STATE.data.calibrations, 'tanggal_kalibrasi')).filter(c => activeIds.has(c.asset_id));
+  const calDue = latestCals.filter(c => CAL_DUE.includes(c.status_kalibrasi)).length;
   const totalShortage = STATE.data.requirements.reduce((sum, r) => sum + (Number(r.jumlah_kekurangan) || 0), 0);
 
   const kpiItems = [
@@ -488,17 +500,17 @@ function renderDashboard() {
   renderCharts(byCond, byLoc);
 
   const alerts = [];
-  STATE.data.calibrations.forEach(c => {
-    if (['Terlambat', 'H-7', 'H-14', 'H-30'].includes(c.status_kalibrasi)) {
+  latestCals.forEach(c => {
+    if (CAL_DUE.includes(c.status_kalibrasi)) {
       alerts.push(`<div class="alert-item ${c.status_kalibrasi === 'Terlambat' ? 'danger' : ''}">
-        <strong>[Kalibrasi ${c.status_kalibrasi}]</strong> ${getAssetName(c.asset_id)} — Jatuh tempo:${c.tanggal_berikutnya}
+        <strong>[Kalibrasi ${esc(c.status_kalibrasi)}]</strong> ${esc(getAssetName(c.asset_id))} — Jatuh tempo: ${esc(c.tanggal_berikutnya)}
       </div>`);
     }
   });
   STATE.data.requirements.forEach(r => {
     if (Number(r.jumlah_kekurangan) > 0) {
       alerts.push(`<div class="alert-item">
-        <strong>[Kekurangan ${r.jumlah_kekurangan} Unit]</strong> ${r.nama_jenis_alat} di${getLocationName(r.location_id)}
+        <strong>[Kekurangan ${esc(r.jumlah_kekurangan)} Unit]</strong> ${esc(r.nama_jenis_alat)} di ${esc(getLocationName(r.location_id))}
       </div>`);
     }
   });
@@ -516,7 +528,7 @@ function renderAssetsTable() {
     if (locF && a.location_id !== locF) return false;
     if (condF && a.kondisi !== condF) return false;
     if (q) {
-      const hay = `${a.asset_id}${a.nomor_inventaris} ${a.nama_alat}${a.merek} ${a.tipe_model}${a.nomor_seri}`.toLowerCase();
+      const hay = [a.asset_id, a.nomor_inventaris, a.nama_alat, a.merek, a.tipe_model, a.nomor_seri].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -529,25 +541,25 @@ function renderAssetsTable() {
 
   document.querySelector('#assetsTable tbody').innerHTML = paged.map(a => `
     <tr>
-      <td><strong>${a.nomor_inventaris}</strong><br><small>${a.asset_id}</small></td>
-      <td>${a.nama_alat}</td>
-      <td>${getCategoryName(a.category_id)}</td>
-      <td>${a.merek} ${a.tipe_model}<br><small>SN:${a.nomor_seri || '-'}</small></td>
-      <td>${getLocationName(a.location_id)}</td>
-      <td><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${a.kondisi}</span></td>
-      <td><span class="badge badge-info">${a.status_operasional}</span></td>
+      <td><strong>${esc(a.nomor_inventaris)}</strong><br><small>${esc(a.asset_id)}</small></td>
+      <td>${esc(a.nama_alat)}</td>
+      <td>${esc(getCategoryName(a.category_id))}</td>
+      <td>${esc(a.merek)} ${esc(a.tipe_model)}<br><small>SN: ${esc(a.nomor_seri || '-')}</small></td>
+      <td>${esc(getLocationName(a.location_id))}</td>
+      <td><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${esc(a.kondisi)}</span></td>
+      <td><span class="badge badge-info">${esc(a.status_operasional)}</span></td>
       <td>
-        <button class="btn btn-secondary btn-sm" onclick='openAssetDetailModal("${a.asset_id}")'>Detail</button>
-        <button class="btn btn-primary btn-sm" onclick='openAssetFormModal("${a.asset_id}")'>Edit</button>
+        <button class="btn btn-secondary btn-sm" onclick='openAssetDetailModal("${esc(a.asset_id)}")'>Detail</button>
+        ${can('updateAsset') ? `<button class="btn btn-primary btn-sm" onclick='openAssetFormModal("${esc(a.asset_id)}")'>Edit</button>` : ''}
       </td>
     </tr>
   `).join('');
 
   document.getElementById('assetsPagination').innerHTML = `
-    <span>Menampilkan ${paged.length} dari${filtered.length} alat</span>
+    <span>Menampilkan ${paged.length} dari ${filtered.length} alat</span>
     <div>
       <button class="btn btn-secondary btn-sm" ${STATE.assetPage <= 1 ? 'disabled' : ''} onclick="changeAssetPage(-1)">Sebelumnya</button>
-      <span style="margin: 0 8px;">Hal ${STATE.assetPage} /${totalPages}</span>
+      <span style="margin: 0 8px;">Hal ${STATE.assetPage} / ${totalPages}</span>
       <button class="btn btn-secondary btn-sm" ${STATE.assetPage >= totalPages ? 'disabled' : ''} onclick="changeAssetPage(1)">Berikutnya</button>
     </div>
   `;
@@ -563,24 +575,25 @@ function renderLocationsView() {
   grid.innerHTML = STATE.data.locations.map(l => {
     const count = STATE.data.assets.filter(a => a.location_id === l.location_id).length;
     return `
-      <div class="loc-card" onclick="selectLocationCard('${l.location_id}', '${l.nama_lokasi}')">
-        <strong>${l.nama_lokasi}</strong>
+      <div class="loc-card" data-loc="${esc(l.location_id)}" onclick="selectLocationCard('${esc(l.location_id)}')">
+        <strong>${esc(l.nama_lokasi)}</strong>
         <div style="font-size:22px; font-weight:800; color:var(--navy); margin:6px 0;">${count} Unit</div>
-        <small class="text-muted">${l.gedung_lantai || ''}</small>
+        <small class="text-muted">${esc(l.gedung_lantai || '')}</small>
       </div>
     `;
   }).join('');
 
   if (STATE.data.locations.length) {
-    selectLocationCard(STATE.data.locations[0].location_id, STATE.data.locations[0].nama_lokasi);
+    selectLocationCard(STATE.data.locations[0].location_id);
   }
 }
 
-function selectLocationCard(locId, locName) {
-  document.getElementById('selectedLocationTitle').textContent = `Daftar Inventaris di ${locName}`;
+function selectLocationCard(locId) {
+  document.getElementById('selectedLocationTitle').textContent = `Daftar Inventaris di ${getLocationName(locId)}`;
+  document.querySelectorAll('.loc-card').forEach(el => el.classList.toggle('selected', el.dataset.loc === locId));
   const items = STATE.data.assets.filter(a => a.location_id === locId);
   document.querySelector('#locationAssetsTable tbody').innerHTML = items.length
-    ? items.map(a => `<tr><td>${a.nomor_inventaris}</td><td>${a.nama_alat}</td><td>${a.merek}${a.tipe_model}</td><td>${a.kondisi}</td><td>${a.status_operasional}</td></tr>`).join('')
+    ? items.map(a => `<tr><td>${esc(a.nomor_inventaris)}</td><td>${esc(a.nama_alat)}</td><td>${esc(a.merek)} ${esc(a.tipe_model)}</td><td>${esc(a.kondisi)}</td><td>${esc(a.status_operasional)}</td></tr>`).join('')
     : '<tr><td colspan="5">Belum ada inventaris terdaftar di ruangan ini.</td></tr>';
 }
 
@@ -588,13 +601,13 @@ function renderCalibrationTable() {
   document.querySelector('#calibrationTable tbody').innerHTML = STATE.data.calibrations.map(c => {
     const cls = c.status_kalibrasi === 'Terlambat' ? 'badge-danger' : (c.status_kalibrasi === 'Valid' ? 'badge-success' : 'badge-warn');
     return `<tr>
-      <td>${c.calibration_id}</td>
-      <td>${getAssetName(c.asset_id)}</td>
-      <td>${c.tanggal_kalibrasi}</td>
-      <td>${c.tanggal_berikutnya}</td>
-      <td>${c.nomor_sertifikat}</td>
-      <td>${c.penyedia_kalibrasi}</td>
-      <td><span class="badge ${cls}">${c.status_kalibrasi}</span></td>
+      <td>${esc(c.calibration_id)}</td>
+      <td>${esc(getAssetName(c.asset_id))}</td>
+      <td>${esc(c.tanggal_kalibrasi)}</td>
+      <td>${esc(c.tanggal_berikutnya)}</td>
+      <td>${esc(c.nomor_sertifikat)}</td>
+      <td>${esc(c.penyedia_kalibrasi)}</td>
+      <td><span class="badge ${cls}">${esc(c.status_kalibrasi)}</span></td>
     </tr>`;
   }).join('');
 }
@@ -602,13 +615,13 @@ function renderCalibrationTable() {
 function renderMaintenanceTable() {
   document.querySelector('#maintenanceTable tbody').innerHTML = STATE.data.maintenances.map(m => `
     <tr>
-      <td>${m.maintenance_id}</td>
-      <td>${getAssetName(m.asset_id)}</td>
-      <td>${m.jenis_maintenance}</td>
-      <td>${m.tanggal_laporan}</td>
-      <td>${m.deskripsi_kerusakan}</td>
-      <td>${m.tindakan_perbaikan || '-'}</td>
-      <td><span class="badge ${m.status_perbaikan === 'Selesai diperbaiki' ? 'badge-success' : 'badge-warn'}">${m.status_perbaikan}</span></td>
+      <td>${esc(m.maintenance_id)}</td>
+      <td>${esc(getAssetName(m.asset_id))}</td>
+      <td>${esc(m.jenis_maintenance)}</td>
+      <td>${esc(m.tanggal_laporan)}</td>
+      <td>${esc(m.deskripsi_kerusakan)}</td>
+      <td>${esc(m.tindakan_perbaikan || '-')}</td>
+      <td><span class="badge ${m.status_perbaikan === 'Selesai diperbaiki' ? 'badge-success' : 'badge-warn'}">${esc(m.status_perbaikan)}</span></td>
     </tr>
   `).join('');
 }
@@ -616,13 +629,13 @@ function renderMaintenanceTable() {
 function renderTransfersTable() {
   document.querySelector('#transfersTable tbody').innerHTML = STATE.data.transfers.map(t => `
     <tr>
-      <td>${t.transfer_id}</td>
-      <td>${getAssetName(t.asset_id)}</td>
-      <td>${getLocationName(t.lokasi_asal_id)}</td>
-      <td>${getLocationName(t.lokasi_tujuan_id)}</td>
-      <td>${t.tanggal_mutasi}</td>
-      <td>${t.kondisi_sebelum} →${t.kondisi_sesudah}</td>
-      <td>${t.catatan || '-'}</td>
+      <td>${esc(t.transfer_id)}</td>
+      <td>${esc(getAssetName(t.asset_id))}</td>
+      <td>${esc(getLocationName(t.lokasi_asal_id))}</td>
+      <td>${esc(getLocationName(t.lokasi_tujuan_id))}</td>
+      <td>${esc(t.tanggal_mutasi)}</td>
+      <td>${esc(t.kondisi_sebelum)} → ${esc(t.kondisi_sesudah)}</td>
+      <td>${esc(t.catatan || '-')}</td>
     </tr>
   `).join('');
 }
@@ -630,14 +643,14 @@ function renderTransfersTable() {
 function renderLoansTable() {
   document.querySelector('#loansTable tbody').innerHTML = STATE.data.loans.map(l => `
     <tr>
-      <td>${l.loan_id}</td>
-      <td>${getAssetName(l.asset_id)}</td>
-      <td>${l.nama_peminjam} (${l.unit_peminjam})</td>
-      <td>${getLocationName(l.lokasi_tujuan_id)}</td>
-      <td>${l.tanggal_pinjam}</td>
-      <td>${l.rencana_kembali}</td>
-      <td><span class="badge ${l.status_peminjaman === 'Dikembalikan' ? 'badge-success' : 'badge-warn'}">${l.status_peminjaman}</span></td>
-      <td>${l.status_peminjaman === 'Dipinjam' ? `<button class="btn btn-primary btn-sm" onclick="processReturnLoan('${l.loan_id}')">Kembalikan</button>` : '-'}</td>
+      <td>${esc(l.loan_id)}</td>
+      <td>${esc(getAssetName(l.asset_id))}</td>
+      <td>${esc(l.nama_peminjam)} (${esc(l.unit_peminjam || '-')})</td>
+      <td>${esc(getLocationName(l.lokasi_tujuan_id))}</td>
+      <td>${esc(l.tanggal_pinjam)}</td>
+      <td>${esc(l.rencana_kembali || '-')}</td>
+      <td><span class="badge ${l.status_peminjaman === 'Dikembalikan' ? 'badge-success' : 'badge-warn'}">${esc(l.status_peminjaman)}</span></td>
+      <td>${l.status_peminjaman === 'Dipinjam' && can('returnLoan') ? `<button class="btn btn-primary btn-sm" onclick="processReturnLoan('${esc(l.loan_id)}')">Kembalikan</button>` : '-'}</td>
     </tr>
   `).join('');
 }
@@ -645,12 +658,12 @@ function renderLoansTable() {
 function renderUsageTable() {
   document.querySelector('#usageTable tbody').innerHTML = STATE.data.usage_logs.map(u => `
     <tr>
-      <td>${u.tanggal} (${u.waktu_mulai}-${u.waktu_selesai})</td>
-      <td>${getAssetName(u.asset_id)}</td>
-      <td>${getLocationName(u.location_id)}</td>
-      <td>${u.keperluan}</td>
-      <td>${u.kondisi_sesudah}</td>
-      <td>${u.catatan || '-'}</td>
+      <td>${esc(u.tanggal)} (${esc(u.waktu_mulai)}-${esc(u.waktu_selesai)})</td>
+      <td>${esc(getAssetName(u.asset_id))}</td>
+      <td>${esc(getLocationName(u.location_id))}</td>
+      <td>${esc(u.keperluan)}</td>
+      <td>${esc(u.kondisi_sesudah)}</td>
+      <td>${esc(u.catatan || '-')}</td>
     </tr>
   `).join('');
 }
@@ -658,14 +671,14 @@ function renderUsageTable() {
 function renderRequirementsTable() {
   document.querySelector('#requirementsTable tbody').innerHTML = STATE.data.requirements.map(r => `
     <tr>
-      <td>${getLocationName(r.location_id)}</td>
-      <td><strong>${r.nama_jenis_alat}</strong></td>
-      <td>${r.jumlah_kebutuhan}</td>
-      <td>${r.jumlah_fisik}</td>
-      <td>${r.jumlah_layak_tersedia}</td>
-      <td><span class="badge ${Number(r.jumlah_kekurangan) > 0 ? 'badge-danger' : 'badge-success'}">${r.jumlah_kekurangan}</span></td>
-      <td>${r.prioritas}</td>
-      <td>${r.status_approval}</td>
+      <td>${esc(getLocationName(r.location_id))}</td>
+      <td><strong>${esc(r.nama_jenis_alat)}</strong></td>
+      <td>${esc(r.jumlah_kebutuhan)}</td>
+      <td>${esc(r.jumlah_fisik)}</td>
+      <td>${esc(r.jumlah_layak_tersedia)}</td>
+      <td><span class="badge ${Number(r.jumlah_kekurangan) > 0 ? 'badge-danger' : 'badge-success'}">${esc(r.jumlah_kekurangan)}</span></td>
+      <td>${esc(r.prioritas)}</td>
+      <td>${esc(r.status_approval)}</td>
     </tr>
   `).join('');
 }
@@ -681,32 +694,34 @@ function generateSelectedAssetQR() {
   if (!assetId) return;
 
   const asset = STATE.data.assets.find(a => a.asset_id === assetId);
-  const scanUrl = `${window.location.origin}${window.location.pathname}?qr=${asset.asset_id}`;
+  const tokenPart = asset.public_token ? `&t=${encodeURIComponent(asset.public_token)}` : '';
+  const scanUrl = `${window.location.origin}${window.location.pathname}?qr=${encodeURIComponent(asset.asset_id)}${tokenPart}`;
 
+  if (typeof QRCode === 'undefined') { showToast('Library QR Code belum termuat. Periksa koneksi internet.', 'error'); return; }
   new QRCode(container, { text: scanUrl, width: 120, height: 120 });
   document.getElementById('qrLabelName').textContent = asset.nama_alat;
   document.getElementById('qrLabelNumber').textContent = asset.nomor_inventaris;
-  document.getElementById('qrLabelLoc').textContent = `Lokasi: ${getLocationName(asset.location_id)} \vert{} SN:${asset.nomor_seri || '-'}`;
+  document.getElementById('qrLabelLoc').textContent = `Lokasi: ${getLocationName(asset.location_id)} | SN: ${asset.nomor_seri || '-'}`;
 }
 
 function startQrScanner() {
   document.getElementById('btnStartScan').classList.add('hidden');
   document.getElementById('btnStopScan').classList.remove('hidden');
 
+  if (typeof Html5Qrcode === 'undefined') {
+    showToast('Library pemindai QR belum termuat. Periksa koneksi internet.', 'error');
+    stopQrScanner();
+    return;
+  }
   STATE.qrScanner = new Html5Qrcode('qrReader');
   STATE.qrScanner.start(
     { facingMode: 'environment' },
     { fps: 10, qrbox: 220 },
     decodedText => {
       stopQrScanner();
-      if (decodedText.includes('?qr=')) {
-        window.location.href = decodedText;
-      } else {
-        const assetId = decodedText.replace('AAMS|', '').trim();
-        openAssetDetailModal(assetId);
-      }
+      handleScannedText(decodedText);
     }
-  ).catch(err => showToast('Kamera tidak dapat diakses: ' + err, 'error', 6000));
+  ).catch(err => { showToast('Kamera tidak dapat diakses: ' + err, 'error', 6000); stopQrScanner(); });
 }
 
 function stopQrScanner() {
@@ -717,27 +732,623 @@ function stopQrScanner() {
   document.getElementById('btnStopScan').classList.add('hidden');
 }
 
-async function renderPublicQrPage(assetId) {
+function printQrLabel() {
+  if (!document.getElementById('qrAssetSelect').value) {
+    showToast('Pilih alat terlebih dahulu.', 'warning');
+    return;
+  }
+  document.body.classList.add('print-qr');
+  window.print();
+}
+
+function handleScannedText(text) {
+  let assetId = '';
+  try {
+    const u = new URL(text);
+    if (u.origin === location.origin && u.searchParams.get('qr')) assetId = u.searchParams.get('qr');
+  } catch (_) { /* bukan URL */ }
+  if (!assetId && String(text).startsWith('AAMS|')) assetId = String(text).slice(5).trim();
+  if (!assetId) {
+    showToast('QR Code tidak dikenali oleh sistem AAMS.', 'warning');
+    return;
+  }
+  if (STATE.data.assets.some(a => a.asset_id === assetId)) {
+    openAssetDetailModal(assetId);
+  } else {
+    showToast(`Alat ${assetId} tidak ditemukan atau sudah dinonaktifkan.`, 'warning');
+  }
+}
+
+async function renderPublicQrPage(assetId, publicToken) {
   const screen = document.getElementById('publicQrScreen');
   const box = document.getElementById('publicQrContent');
   screen.classList.remove('hidden');
   box.innerHTML = '<p>Memuat identitas alat medis...</p>';
 
   try {
-    const res = await apiCall('getPublicAssetByQR', { asset_id: assetId });
+    const res = await apiCall('getPublicAssetByQR', { asset_id: assetId, public_token: publicToken || '' });
     if (!res.success) {
-      box.innerHTML = `<h3>Data Tidak Ditemukan</h3><p>${res.message}</p>`;
+      box.innerHTML = `<h3>Data Tidak Ditemukan</h3><p>${esc(res.message)}</p>`;
       return;
     }
     const a = res.asset;
+    const cal = a.latest_calibration;
+    const mnt = a.latest_maintenance;
     box.innerHTML = `
-      <img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" class="public-qr-logo" width="137" height="48" />
+      <img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" class="public-qr-logo" width="137" height="48" onerror="this.style.display='none'" />
       <div class="brand-badge">AAMS RSUA • IDENTITAS ALAT MEDIS</div>
-      <h2 style="color:var(--navy); margin-bottom:4px;">${a.nama_alat}</h2>
-      <p style="font-family:monospace; color:var(--text-muted); margin-bottom:16px;">${a.nomor_inventaris} (${a.asset_id})</p>
+      <h2 style="color:var(--navy); margin-bottom:4px;">${esc(a.nama_alat)}</h2>
+      <p style="font-family:monospace; color:var(--text-muted); margin-bottom:16px;">${esc(a.nomor_inventaris)} (${esc(a.asset_id)})</p>
+      <div class="table-responsive">
       <table class="data-table">
-        <tr><th>Kategori</th><td>${a.kategori}</td></tr>
-        <tr><th>Merek / Tipe</th><td>${a.merek}${a.tipe_model}</td></tr>
-        <tr><th>Nomor Seri</th><td>${a.nomor_seri || '-'}</td></tr>
-        <tr><th>Lokasi Terdaftar</th><td><strong>${a.lokasi}</strong></td></tr>
-        <tr><th>Kondisi</th><td>${
+        <tr><th>Kategori</th><td>${esc(a.kategori)}</td></tr>
+        <tr><th>Merek / Tipe</th><td>${esc(a.merek)} ${esc(a.tipe_model)}</td></tr>
+        <tr><th>Nomor Seri</th><td>${esc(a.nomor_seri || '-')}</td></tr>
+        <tr><th>Lokasi Terdaftar</th><td><strong>${esc(a.lokasi)}</strong></td></tr>
+        <tr><th>Kondisi</th><td><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${esc(a.kondisi)}</span></td></tr>
+        <tr><th>Status Operasional</th><td><span class="badge badge-info">${esc(a.status_operasional)}</span></td></tr>
+        <tr><th>Kewajiban Kalibrasi</th><td>${esc(a.status_kewajiban_kalibrasi || '-')}</td></tr>
+        <tr><th>Kalibrasi Terakhir</th><td>${cal ? `${esc(cal.tanggal_kalibrasi)} (${esc(cal.hasil_kalibrasi)})<br><small>Berikutnya: ${esc(cal.tanggal_berikutnya)}</small>` : '-'}</td></tr>
+        <tr><th>Maintenance Terakhir</th><td>${mnt ? `${esc(mnt.jenis_maintenance)} — ${esc(mnt.tanggal_laporan)}<br><small>${esc(mnt.status_perbaikan)}</small>` : '-'}</td></tr>
+        <tr><th>Riwayat Mutasi</th><td>${esc(a.transfer_count)} kali</td></tr>
+      </table>
+      </div>
+    `;
+  } catch (err) {
+    box.innerHTML = '<h3>Gagal Memuat</h3><p>Tidak dapat terhubung ke server. Periksa koneksi internet Anda.</p>';
+  }
+}
+
+// ==========================================
+// HELPER UMUM: ESCAPE, TANGGAL, IZIN
+// ==========================================
+
+function escapeHtml(v) {
+  return String(v === undefined || v === null ? '' : v).replace(/[&<>"']/g, ch => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+const esc = escapeHtml;
+
+const KONDISI_LIST = ['Baik', 'Rusak Ringan', 'Rusak Berat'];
+
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function addMonthsIso(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1 + n, d);
+  if (dt.getDate() !== d) dt.setDate(0);   // 31 Jan + 1 bulan -> akhir Feb
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+// Baris terbaru per asset_id berdasarkan kolom tanggal (ISO).
+function latestByAsset(list, dateKey) {
+  const out = {};
+  list.forEach(x => {
+    const cur = out[x.asset_id];
+    if (!cur || String(x[dateKey] || '') >= String(cur[dateKey] || '')) out[x.asset_id] = x;
+  });
+  return out;
+}
+
+// Cermin ACTION_PERMISSIONS di backend: kunci pertama yang kolomnya ADA di ROLES dipakai.
+const ACTION_PERMS = {
+  createAsset: ['can_create_asset', 'can_create'],
+  updateAsset: ['can_edit'],
+  deactivateAsset: ['can_delete'],
+  createTransfer: ['can_transfer', 'can_create'],
+  createLoan: ['can_loan', 'can_create'],
+  returnLoan: ['can_loan', 'can_edit'],
+  createMaintenance: ['can_maintenance', 'can_create'],
+  createCalibration: ['can_calibrate', 'can_create'],
+  createUsageLog: ['can_create'],
+  saveRequirement: ['can_manage_requirements', 'can_create']
+};
+
+function isTrue(v) {
+  return v === true || String(v).trim().toUpperCase() === 'TRUE';
+}
+
+function can(action) {
+  const role = (STATE.user && STATE.user.role) || {};
+  const key = (ACTION_PERMS[action] || []).find(k => role[k] !== undefined);
+  return Boolean(key) && isTrue(role[key]);
+}
+
+function isAdmin() {
+  const role = (STATE.user && STATE.user.role) || {};
+  if (role.can_manage_users !== undefined) return isTrue(role.can_manage_users);
+  return String(role.role_id) === 'ROL-01';   // sama dengan LEGACY_ADMIN_ROLE_ID di backend
+}
+
+function applyPermissions() {
+  const map = {
+    btnOpenAddAsset: 'createAsset', btnOpenAddCal: 'createCalibration', btnOpenAddMnt: 'createMaintenance',
+    btnOpenAddTrf: 'createTransfer', btnOpenAddLoan: 'createLoan', btnOpenAddUsage: 'createUsageLog',
+    btnOpenAddReq: 'saveRequirement'
+  };
+  Object.keys(map).forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', !can(map[id]));
+  });
+  const addUser = document.getElementById('btnOpenAddUser');
+  if (addUser) addUser.classList.toggle('hidden', !isAdmin());
+}
+
+// ==========================================
+// MODAL & FORM HELPER
+// ==========================================
+
+function openModal(title, html) {
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = html;
+  document.getElementById('appModal').classList.remove('hidden');
+}
+
+function closeModal() {
+  if (forcePasswordModalOpen) return;
+  document.getElementById('appModal').classList.add('hidden');
+  document.getElementById('modalBody').innerHTML = '';
+  releaseBusyButtons();
+}
+
+function optionsHtml(items, selected, blankLabel) {
+  const blank = blankLabel === undefined ? '' : `<option value="">${esc(blankLabel)}</option>`;
+  return blank + items.map(o => `<option value="${esc(o.v)}"${String(o.v) === String(selected) ? ' selected' : ''}>${esc(o.l)}</option>`).join('');
+}
+
+function field(label, name, opts = {}) {
+  const { type = 'text', value = '', required = false, attrs = '', hint = '' } = opts;
+  return `<div class="form-group"><label>${esc(label)}${required ? ' *' : ''}</label>` +
+    `<input type="${type}" name="${name}" value="${esc(value)}" ${required ? 'required' : ''} ${attrs} />` +
+    `${hint ? `<small class="text-muted">${esc(hint)}</small>` : ''}</div>`;
+}
+
+function selectField(label, name, optionsMarkup, required = false) {
+  return `<div class="form-group"><label>${esc(label)}${required ? ' *' : ''}</label>` +
+    `<select name="${name}" ${required ? 'required' : ''}>${optionsMarkup}</select></div>`;
+}
+
+function textareaField(label, name, value = '', required = false) {
+  return `<div class="form-group"><label>${esc(label)}${required ? ' *' : ''}</label>` +
+    `<textarea name="${name}" ${required ? 'required' : ''}>${esc(value)}</textarea></div>`;
+}
+
+function formShell(id, body, submitLabel) {
+  return `<form id="${id}" autocomplete="off">${body}
+    <div class="alert-error form-error hidden"></div>
+    <button type="submit" class="btn btn-primary btn-block">${esc(submitLabel || 'Simpan')}</button></form>`;
+}
+
+// Pasang handler submit: build(fd) -> payload yang dikirim ke apiCall (default { data: fd }).
+function bindForm(formId, action, build) {
+  const form = document.getElementById(formId);
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const errBox = form.querySelector('.form-error');
+    errBox.classList.add('hidden');
+    const fd = Object.fromEntries(new FormData(form).entries());
+    Object.keys(fd).forEach(k => { if (typeof fd[k] === 'string') fd[k] = fd[k].trim(); });
+    const showErr = msg => { errBox.textContent = msg; errBox.classList.remove('hidden'); releaseBusyButtons(); };
+    try {
+      const payload = build ? build(fd) : { data: fd };
+      if (payload === null) { releaseBusyButtons(); return; }   // build sudah menampilkan error
+      const res = await apiCall(action, payload);
+      if (!res.success) {
+        if (res.must_change_password) return;
+        if (String(res.message).includes('Sesi')) { handleLogout(); return; }
+        return showErr(res.message || 'Gagal menyimpan data.');
+      }
+      notify(res);
+      closeModal();
+      loadAllData();
+    } catch (err) {
+      showErr('Tidak dapat terhubung ke server.');
+    }
+  });
+  return form;
+}
+
+function assetChoices(filterFn) {
+  return STATE.data.assets.filter(filterFn || (() => true)).map(a => ({ v: a.asset_id, l: `${a.nomor_inventaris} — ${a.nama_alat}` }));
+}
+const locationChoices = () => STATE.data.locations.map(l => ({ v: l.location_id, l: l.nama_lokasi }));
+const userChoices = () => STATE.data.users.map(u => ({ v: u.user_id, l: `${u.nama_lengkap}${u.unit_tugas ? ' (' + u.unit_tugas + ')' : ''}` }));
+
+// ==========================================
+// FORM: ASET
+// ==========================================
+
+function openAssetFormModal(assetId) {
+  const a = assetId ? STATE.data.assets.find(x => x.asset_id === assetId) : null;
+  if (assetId && !a) return showToast('Alat tidak ditemukan.', 'error');
+  if (!can(a ? 'updateAsset' : 'createAsset')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const v = k => (a && a[k] !== undefined && a[k] !== null ? a[k] : '');
+
+  const statusOpts = ['Tersedia', 'Dalam Perbaikan'];
+  if (a && !statusOpts.includes(a.status_operasional)) statusOpts.unshift(a.status_operasional);
+  const statusLocked = a && ['Dipinjam', 'Digunakan'].includes(a.status_operasional);
+
+  const body = `
+    <div class="form-row">
+      ${field('No. Inventaris', 'nomor_inventaris', { value: v('nomor_inventaris'), required: true })}
+      ${field('Nama Alat', 'nama_alat', { value: v('nama_alat'), required: true })}
+    </div>
+    <div class="form-row">
+      ${selectField('Kategori', 'category_id', optionsHtml(STATE.data.categories.map(c => ({ v: c.category_id, l: c.nama_kategori })), v('category_id'), '-- Pilih --'), true)}
+      ${selectField('Lokasi', 'location_id', optionsHtml(locationChoices(), v('location_id'), '-- Pilih --'), true)}
+    </div>
+    <div class="form-row">
+      ${field('Merek', 'merek', { value: v('merek') })}
+      ${field('Tipe / Model', 'tipe_model', { value: v('tipe_model') })}
+    </div>
+    <div class="form-row">
+      ${field('Nomor Seri', 'nomor_seri', { value: v('nomor_seri') })}
+      ${field('Vendor', 'vendor', { value: v('vendor') })}
+    </div>
+    ${textareaField('Spesifikasi', 'spesifikasi', v('spesifikasi'))}
+    <div class="form-row">
+      ${field('Tahun Pengadaan', 'tahun_pengadaan', { type: 'number', value: v('tahun_pengadaan') ? Math.round(Number(v('tahun_pengadaan'))) : '', attrs: 'min="1900" max="2100"' })}
+      ${field('Tanggal Pengadaan', 'tanggal_pengadaan', { type: 'date', value: v('tanggal_pengadaan') })}
+    </div>
+    ${field('Harga Pengadaan (Rp)', 'harga_pengadaan', { type: 'number', value: v('harga_pengadaan'), attrs: 'min="0" step="any"' })}
+    <div class="form-row">
+      ${selectField('Kondisi', 'kondisi', optionsHtml(KONDISI_LIST.map(k => ({ v: k, l: k })), v('kondisi') || 'Baik'))}
+      ${selectField('Status Operasional', 'status_operasional', optionsHtml(statusOpts.map(k => ({ v: k, l: k })), v('status_operasional') || 'Tersedia'))}
+    </div>
+    ${selectField('Kewajiban Kalibrasi', 'status_kewajiban_kalibrasi', optionsHtml(['Wajib', 'Tidak Wajib', 'Belum Ditetapkan'].map(k => ({ v: k, l: k })), v('status_kewajiban_kalibrasi') || 'Wajib'))}
+    ${textareaField('Keterangan', 'keterangan', v('keterangan'))}
+  `;
+  openModal(a ? `Edit Alat — ${a.asset_id}` : 'Tambah Alat Baru', formShell('formAsset', body, a ? 'Simpan Perubahan' : 'Simpan Alat'));
+  const form = document.getElementById('formAsset');
+  if (statusLocked) {
+    form.elements.status_operasional.disabled = true;   // status diatur lewat alur peminjaman
+  }
+  bindForm('formAsset', a ? 'updateAsset' : 'createAsset', fd => {
+    if (a) {
+      fd.asset_id = a.asset_id;
+      if (statusLocked) delete fd.status_operasional;
+    }
+    return { data: fd };
+  });
+}
+
+function openAssetDetailModal(assetId) {
+  const a = STATE.data.assets.find(x => x.asset_id === assetId);
+  if (!a) return showToast('Alat tidak ditemukan atau sudah dinonaktifkan.', 'warning');
+  const cal = latestByAsset(STATE.data.calibrations.filter(c => c.asset_id === assetId), 'tanggal_kalibrasi')[assetId];
+  const mnt = latestByAsset(STATE.data.maintenances.filter(m => m.asset_id === assetId), 'tanggal_laporan')[assetId];
+  const rows = [
+    ['ID Alat', a.asset_id], ['No. Inventaris', a.nomor_inventaris], ['Nama Alat', a.nama_alat],
+    ['Kategori', getCategoryName(a.category_id)], ['Merek / Tipe', `${a.merek || ''} ${a.tipe_model || ''}`.trim() || '-'],
+    ['Nomor Seri', a.nomor_seri || '-'], ['Lokasi', getLocationName(a.location_id)],
+    ['Kondisi', a.kondisi], ['Status', a.status_operasional], ['Kewajiban Kalibrasi', a.status_kewajiban_kalibrasi || '-'],
+    ['Vendor', a.vendor || '-'], ['Tahun Pengadaan', a.tahun_pengadaan ? Math.round(Number(a.tahun_pengadaan)) : '-'],
+    ['Spesifikasi', a.spesifikasi || '-'],
+    ['Kalibrasi Terakhir', cal ? `${cal.tanggal_kalibrasi} → berikutnya ${cal.tanggal_berikutnya} (${cal.status_kalibrasi})` : '-'],
+    ['Maintenance Terakhir', mnt ? `${mnt.jenis_maintenance}, ${mnt.tanggal_laporan} (${mnt.status_perbaikan})` : '-'],
+    ['Keterangan', a.keterangan || '-']
+  ];
+  openModal(`Detail Alat — ${a.asset_id}`, `
+    <dl class="detail-grid">${rows.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>
+    <div class="modal-actions">
+      ${can('updateAsset') ? '<button class="btn btn-primary btn-sm" id="btnDetailEdit">Edit</button>' : ''}
+      ${can('deactivateAsset') ? '<button class="btn btn-danger btn-sm" id="btnDetailDeactivate">Nonaktifkan</button>' : ''}
+    </div>`);
+  const edit = document.getElementById('btnDetailEdit');
+  if (edit) edit.addEventListener('click', () => openAssetFormModal(assetId));
+  const off = document.getElementById('btnDetailDeactivate');
+  if (off) off.addEventListener('click', async () => {
+    if (!confirm(`Nonaktifkan alat "${a.nama_alat}"? Alat tidak akan tampil lagi di daftar aktif.`)) return;
+    try {
+      const res = await apiCall('deactivateAsset', { asset_id: assetId });
+      notify(res);
+      if (res.success) { closeModal(); loadAllData(); }
+    } catch (err) {
+      showToast('Tidak dapat terhubung ke server.', 'error');
+    }
+  });
+}
+
+// ==========================================
+// FORM: KALIBRASI, MAINTENANCE, MUTASI, PEMINJAMAN, PENGGUNAAN, KEBUTUHAN
+// ==========================================
+
+function openCalibrationModal() {
+  if (!can('createCalibration')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const body = `
+    ${selectField('Alat', 'asset_id', optionsHtml(assetChoices(), '', '-- Pilih Alat --'), true)}
+    <div class="form-row">
+      ${field('Tanggal Kalibrasi', 'tanggal_kalibrasi', { type: 'date', value: todayIso(), required: true })}
+      ${field('Berlaku Sampai', 'tanggal_berikutnya', { type: 'date', required: true, hint: 'Terisi otomatis dari interval kategori alat.' })}
+    </div>
+    <div class="form-row">
+      ${field('No. Sertifikat', 'nomor_sertifikat')}
+      ${field('Penyedia Kalibrasi', 'penyedia_kalibrasi')}
+    </div>
+    ${selectField('Hasil Kalibrasi', 'hasil_kalibrasi', optionsHtml(['Laik Pakai', 'Laik Pakai Bersyarat', 'Tidak Laik Pakai'].map(k => ({ v: k, l: k })), 'Laik Pakai'))}
+    ${field('URL Sertifikat', 'sertifikat_url', { type: 'url' })}
+    ${textareaField('Catatan', 'catatan')}
+  `;
+  openModal('Input Kalibrasi', formShell('formCal', body));
+  const form = bindForm('formCal', 'createCalibration');
+  const autoNext = () => {
+    const tgl = form.elements.tanggal_kalibrasi.value;
+    const asset = STATE.data.assets.find(a => a.asset_id === form.elements.asset_id.value);
+    if (!tgl || !asset || form.elements.tanggal_berikutnya.dataset.manual) return;
+    const cat = STATE.data.categories.find(c => c.category_id === asset.category_id);
+    const interval = Number(cat && cat.interval_kalibrasi_bulan) || 12;
+    form.elements.tanggal_berikutnya.value = addMonthsIso(tgl, interval);
+  };
+  form.elements.asset_id.addEventListener('change', autoNext);
+  form.elements.tanggal_kalibrasi.addEventListener('change', autoNext);
+  form.elements.tanggal_berikutnya.addEventListener('input', e => { e.target.dataset.manual = '1'; });
+}
+
+function openMaintenanceModal() {
+  if (!can('createMaintenance')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const body = `
+    ${selectField('Alat', 'asset_id', optionsHtml(assetChoices(), '', '-- Pilih Alat --'), true)}
+    <div class="form-row">
+      ${selectField('Jenis', 'jenis_maintenance', optionsHtml(['Corrective', 'Preventive'].map(k => ({ v: k, l: k })), 'Corrective'))}
+      ${selectField('Status Perbaikan', 'status_perbaikan', optionsHtml(['Dalam perbaikan', 'Selesai diperbaiki'].map(k => ({ v: k, l: k })), 'Dalam perbaikan'))}
+    </div>
+    <div class="form-row">
+      ${field('Tanggal Laporan', 'tanggal_laporan', { type: 'date', value: todayIso() })}
+      ${field('Jadwal PM', 'jadwal_pm', { type: 'date' })}
+    </div>
+    ${textareaField('Deskripsi Kerusakan / Pekerjaan', 'deskripsi_kerusakan')}
+    ${selectField('Teknisi', 'teknisi_id', optionsHtml(userChoices(), '', '-- Belum ditentukan --'))}
+    ${textareaField('Tindakan Perbaikan', 'tindakan_perbaikan')}
+    <div class="form-row">
+      ${field('Biaya (Rp)', 'biaya_perbaikan', { type: 'number', attrs: 'min="0" step="any"' })}
+      ${field('Tanggal Selesai', 'tanggal_selesai', { type: 'date' })}
+    </div>
+    ${field('URL Dokumentasi', 'dokumentasi_url', { type: 'url' })}
+  `;
+  openModal('Laporan / Jadwal Maintenance', formShell('formMnt', body));
+  bindForm('formMnt', 'createMaintenance');
+}
+
+function openTransferModal() {
+  if (!can('createTransfer')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const body = `
+    ${selectField('Alat', 'asset_id', optionsHtml(assetChoices(), '', '-- Pilih Alat --'), true)}
+    <div class="form-group"><small class="text-muted" id="trfFrom">Lokasi asal: -</small></div>
+    ${selectField('Lokasi Tujuan', 'lokasi_tujuan_id', optionsHtml(locationChoices(), '', '-- Pilih Lokasi --'), true)}
+    <div class="form-row">
+      ${field('Tanggal Mutasi', 'tanggal_mutasi', { type: 'date', value: todayIso() })}
+      ${selectField('Petugas Penerima', 'petugas_terima_id', optionsHtml(userChoices(), '', '-- Pilih Petugas --'))}
+    </div>
+    ${selectField('Kondisi Setelah Mutasi', 'kondisi_sesudah', optionsHtml([{ v: '', l: 'Sama dengan kondisi saat ini' }].concat(KONDISI_LIST.map(k => ({ v: k, l: k }))), ''))}
+    ${textareaField('Catatan', 'catatan')}
+  `;
+  openModal('Catat Mutasi Alat', formShell('formTrf', body));
+  const form = bindForm('formTrf', 'createTransfer', fd => {
+    if (!fd.kondisi_sesudah) delete fd.kondisi_sesudah;
+    return { data: fd };
+  });
+  form.elements.asset_id.addEventListener('change', e => {
+    const a = STATE.data.assets.find(x => x.asset_id === e.target.value);
+    document.getElementById('trfFrom').textContent = 'Lokasi asal: ' + (a ? getLocationName(a.location_id) : '-');
+  });
+}
+
+function openLoanModal() {
+  if (!can('createLoan')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const body = `
+    ${selectField('Alat', 'asset_id', optionsHtml(assetChoices(a => !['Dipinjam', 'Dalam Perbaikan'].includes(a.status_operasional)), '', '-- Pilih Alat --'), true)}
+    <div class="form-row">
+      ${field('Nama Peminjam', 'nama_peminjam', { required: true })}
+      ${field('Unit Peminjam', 'unit_peminjam')}
+    </div>
+    ${selectField('Lokasi Tujuan', 'lokasi_tujuan_id', optionsHtml(locationChoices(), '', '-- Opsional --'))}
+    <div class="form-row">
+      ${field('Tanggal Pinjam', 'tanggal_pinjam', { type: 'date', value: todayIso() })}
+      ${field('Rencana Kembali', 'rencana_kembali', { type: 'date' })}
+    </div>
+  `;
+  openModal('Peminjaman Alat Baru', formShell('formLoan', body));
+  bindForm('formLoan', 'createLoan');
+}
+
+function processReturnLoan(loanId) {
+  if (!can('returnLoan')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const loan = STATE.data.loans.find(l => l.loan_id === loanId);
+  if (!loan) return showToast('Data peminjaman tidak ditemukan.', 'error');
+  const body = `
+    <p class="text-muted" style="margin-bottom:12px;">${esc(getAssetName(loan.asset_id))} — dipinjam oleh ${esc(loan.nama_peminjam)}</p>
+    <div class="form-row">
+      ${field('Tanggal Kembali', 'tanggal_kembali_aktual', { type: 'date', value: todayIso() })}
+      ${selectField('Kondisi Saat Kembali', 'kondisi_kembali', optionsHtml(KONDISI_LIST.map(k => ({ v: k, l: k })), 'Baik'))}
+    </div>
+  `;
+  openModal('Pengembalian Alat', formShell('formReturn', body, 'Proses Pengembalian'));
+  bindForm('formReturn', 'returnLoan', fd => ({ data: Object.assign({ loan_id: loanId }, fd) }));
+}
+
+function openUsageModal() {
+  if (!can('createUsageLog')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const body = `
+    ${selectField('Alat', 'asset_id', optionsHtml(assetChoices(), '', '-- Pilih Alat --'), true)}
+    ${selectField('Lokasi', 'location_id', optionsHtml(locationChoices(), '', '-- Pilih Lokasi --'), true)}
+    <div class="form-row">
+      ${field('Tanggal', 'tanggal', { type: 'date', value: todayIso() })}
+      <div class="form-row" style="gap:8px;">
+        ${field('Mulai', 'waktu_mulai', { type: 'time' })}
+        ${field('Selesai', 'waktu_selesai', { type: 'time' })}
+      </div>
+    </div>
+    ${field('Keperluan / Tindakan', 'keperluan')}
+    <div class="form-row">
+      ${selectField('Kondisi Sebelum', 'kondisi_sebelum', optionsHtml(KONDISI_LIST.map(k => ({ v: k, l: k })), 'Baik'))}
+      ${selectField('Kondisi Sesudah', 'kondisi_sesudah', optionsHtml(KONDISI_LIST.map(k => ({ v: k, l: k })), 'Baik'))}
+    </div>
+    ${textareaField('Catatan', 'catatan')}
+  `;
+  openModal('Catat Penggunaan Alat', formShell('formUsage', body));
+  const form = bindForm('formUsage', 'createUsageLog');
+  form.elements.asset_id.addEventListener('change', e => {
+    const a = STATE.data.assets.find(x => x.asset_id === e.target.value);
+    if (a && !form.elements.location_id.value) form.elements.location_id.value = a.location_id;
+  });
+}
+
+function openRequirementModal() {
+  if (!can('saveRequirement')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const body = `
+    <div class="form-row">
+      ${selectField('Lokasi', 'location_id', optionsHtml(locationChoices(), '', '-- Pilih Lokasi --'), true)}
+      ${selectField('Kategori', 'category_id', optionsHtml(STATE.data.categories.map(c => ({ v: c.category_id, l: c.nama_kategori })), '', '-- Pilih Kategori --'), true)}
+    </div>
+    ${field('Nama Jenis Alat', 'nama_jenis_alat', { required: true })}
+    <div class="form-row">
+      ${field('Jumlah Kebutuhan', 'jumlah_kebutuhan', { type: 'number', value: 1, attrs: 'min="0" step="1"', required: true })}
+      ${field('Usulan Pengadaan', 'usulan_pengadaan', { type: 'number', value: 0, attrs: 'min="0" step="1"' })}
+    </div>
+    ${selectField('Prioritas', 'prioritas', optionsHtml(['Tinggi', 'Sedang', 'Rendah'].map(k => ({ v: k, l: k })), 'Sedang'))}
+    ${textareaField('Alasan Kebutuhan', 'alasan_kebutuhan')}
+  `;
+  openModal('Tetapkan Standar Kebutuhan', formShell('formReq', body));
+  bindForm('formReq', 'saveRequirement');
+}
+
+// ==========================================
+// MANAJEMEN USER (ADMIN)
+// ==========================================
+
+function roleName(roleId) {
+  const r = (STATE.data.roles || []).find(x => x.role_id === roleId);
+  return r ? r.nama_role : roleId;
+}
+
+function renderUsersTable() {
+  const tbody = document.querySelector('#usersTable tbody');
+  if (!tbody) return;
+  if (!isAdmin()) { tbody.innerHTML = ''; return; }
+  const q = (document.getElementById('userSearch').value || '').toLowerCase();
+  const rows = STATE.data.users.filter(u => !q || `${u.nama_lengkap} ${u.username}`.toLowerCase().includes(q));
+  tbody.innerHTML = rows.length ? rows.map(u => {
+    const active = String(u.status_aktif).trim().toLowerCase() === 'aktif';
+    const isSelf = STATE.user && u.user_id === STATE.user.user_id;
+    return `<tr>
+      <td><strong>${esc(u.nama_lengkap)}</strong><br><small class="text-muted">${esc(u.user_id)}</small></td>
+      <td>${esc(u.username)}</td>
+      <td>${esc(roleName(u.role_id))}</td>
+      <td>${esc(u.unit_tugas || '-')}</td>
+      <td><span class="badge ${active ? 'badge-success' : 'badge-danger'}">${esc(u.status_aktif || '-')}</span></td>
+      <td>
+        <button class="btn btn-secondary btn-sm" onclick="openResetPasswordModal('${esc(u.user_id)}')">Reset Password</button>
+        ${isSelf ? '' : `<button class="btn ${active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleUserStatus('${esc(u.user_id)}', ${active ? 'false' : 'true'})">${active ? 'Nonaktifkan' : 'Aktifkan'}</button>`}
+      </td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="6" class="empty-row">Tidak ada user yang cocok.</td></tr>';
+}
+
+function validatePasswordClient(pw) {
+  if (pw.length < 8 || pw.length > 128 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+    return 'Password minimal 8 karakter dan mengandung huruf serta angka.';
+  }
+  return '';
+}
+
+function openUserModal() {
+  if (!isAdmin()) return showToast('Hanya administrator yang dapat mengelola user.', 'error');
+  const roles = (STATE.data.roles || []).map(r => ({ v: r.role_id, l: r.nama_role }));
+  const body = `
+    <div class="form-row">
+      ${field('Username', 'username', { required: true, attrs: 'pattern="[a-z0-9._-]{4,30}" minlength="4" maxlength="30" autocapitalize="none"', hint: '4-30 karakter: huruf kecil, angka, titik, _ atau -' })}
+      ${field('Nama Lengkap', 'nama_lengkap', { required: true })}
+    </div>
+    <div class="form-row">
+      ${field('NIP', 'nip', { attrs: 'maxlength="30"' })}
+      ${field('Unit Tugas', 'unit_tugas')}
+    </div>
+    ${selectField('Role', 'role_id', optionsHtml(roles, '', '-- Pilih Role --'), true)}
+    ${field('Password Awal', 'password', { type: 'password', required: true, attrs: 'minlength="8" autocomplete="new-password"', hint: 'Minimal 8 karakter, kombinasi huruf dan angka. User wajib menggantinya saat login pertama.' })}
+  `;
+  openModal('Tambah User Baru', formShell('formUser', body, 'Simpan User'));
+  bindForm('formUser', 'createUser', fd => {
+    const err = validatePasswordClient(fd.password);
+    if (err) {
+      const box = document.querySelector('#formUser .form-error');
+      box.textContent = err;
+      box.classList.remove('hidden');
+      return null;
+    }
+    fd.username = fd.username.toLowerCase();
+    return { data: fd };
+  });
+}
+
+function openResetPasswordModal(userId) {
+  const u = STATE.data.users.find(x => x.user_id === userId);
+  if (!u) return;
+  const body = `
+    <p class="text-muted" style="margin-bottom:12px;">Reset password untuk <strong>${esc(u.nama_lengkap)}</strong> (${esc(u.username)}). User wajib menggantinya saat login berikutnya.</p>
+    ${field('Password Baru', 'new_password', { type: 'password', required: true, attrs: 'minlength="8" autocomplete="new-password"' })}
+    ${field('Konfirmasi Password', 'confirm_password', { type: 'password', required: true, attrs: 'minlength="8" autocomplete="new-password"' })}
+  `;
+  openModal('Reset Password', formShell('formResetPw', body, 'Reset Password'));
+  bindForm('formResetPw', 'resetPassword', fd => {
+    const box = document.querySelector('#formResetPw .form-error');
+    const err = validatePasswordClient(fd.new_password) || (fd.new_password !== fd.confirm_password ? 'Konfirmasi password tidak sama.' : '');
+    if (err) { box.textContent = err; box.classList.remove('hidden'); return null; }
+    return { data: { user_id: userId, new_password: fd.new_password } };
+  });
+}
+
+async function toggleUserStatus(userId, activate) {
+  const u = STATE.data.users.find(x => x.user_id === userId);
+  if (!u) return;
+  const verb = activate ? 'mengaktifkan kembali' : 'menonaktifkan';
+  if (!confirm(`Yakin ingin ${verb} akun ${u.nama_lengkap}?`)) return;
+  try {
+    const res = await apiCall(activate ? 'reactivateUser' : 'deleteUser', { data: { user_id: userId } });
+    notify(res);
+    if (res.success) loadAllData();
+  } catch (err) {
+    showToast('Tidak dapat terhubung ke server.', 'error');
+  }
+}
+
+// ==========================================
+// EXPORT LAPORAN (Excel / PDF)
+// ==========================================
+
+const EXPORT_MAP = { ASSETS: 'assets', CALIBRATION: 'calibrations', MAINTENANCE: 'maintenances', REQUIREMENTS: 'requirements' };
+
+function exportSheetReport(sheetName, fmt, filename) {
+  const rows = (STATE.data[EXPORT_MAP[sheetName]] || []).map(r => {
+    const o = Object.assign({}, r);
+    delete o.public_token;   // token rahasia QR tidak ikut diekspor
+    return o;
+  });
+  if (!rows.length) return showToast('Tidak ada data untuk diekspor. Muat ulang data terlebih dahulu.', 'warning');
+  const stamp = todayIso();
+
+  if (fmt === 'xlsx') {
+    if (typeof XLSX === 'undefined') return showToast('Library Excel belum termuat. Periksa koneksi internet.', 'error');
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), sheetName.slice(0, 31));
+    XLSX.writeFile(wb, `${filename}_${stamp}.xlsx`);
+    return;
+  }
+
+  const cols = Object.keys(rows[0]);
+  const w = window.open('', '_blank');
+  if (!w) return showToast('Pop-up diblokir browser. Izinkan pop-up untuk mengekspor PDF.', 'warning');
+  w.document.write(`<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>${esc(filename)}</title>
+    <style>body{font-family:Segoe UI,Arial,sans-serif;font-size:10px;margin:16px}h2{color:#0B3C6B;margin:0 0 4px}p{margin:0 0 12px;color:#555}
+    table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top}th{background:#E6F1FB}
+    @page{size:A4 landscape;margin:10mm}</style></head><body>
+    <h2>${esc(filename.replace(/_/g, ' '))}</h2><p>AAMS RSUA — Instalasi Anestesi • Dicetak ${esc(stamp)}</p>
+    <table><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${esc(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 400);
+}
