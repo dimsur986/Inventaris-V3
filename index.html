@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AAMS RSUA — Anesthesia Asset Management System</title>
-  <link rel="icon" href="logo-rsua.png" />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="apple-touch-icon" href="logo-icon.png" />
   <meta name="theme-color" content="#082B4D" />
   <link rel="stylesheet" href="styles.css" />
   <!-- Library QR Code Generator & Camera Scanner -->
@@ -20,7 +21,7 @@
   <!-- MODAL LOGIN -->
   <div id="loginScreen" class="login-wrapper">
     <div class="login-card">
-      <img src="logo-rsua.png" alt="UNAIR Rumah Sakit" class="login-logo" />
+      <div class="login-brand"><img src="logo-rsua.png" alt="UNAIR Rumah Sakit" class="login-logo" /></div>
       <div class="brand-badge">INSTALASI ANESTESI & TERAPI INTENSIF • RSUA</div>
       <h1>AAMS RSUA</h1>
       <p class="subtitle">Anesthesia Asset Management System</p>
@@ -78,6 +79,7 @@
       <header class="topbar">
         <div class="topbar-left">
           <button id="toggleSidebar" class="btn-icon">☰</button>
+          <img src="logo-icon.png" alt="" class="topbar-logo" />
           <h2 id="pageTitle">Dashboard Monitoring</h2>
         </div>
         <div class="topbar-right">
@@ -85,6 +87,15 @@
           <button class="btn btn-secondary btn-sm" id="btnRefreshData">Muat Ulang Data</button>
         </div>
       </header>
+
+      <!-- KOP CETAK (hanya muncul saat print / simpan PDF) -->
+      <div class="print-header">
+        <img src="logo-rsua.png" alt="UNAIR Rumah Sakit" />
+        <div>
+          <strong>Instalasi Anestesi &amp; Terapi Intensif</strong>
+          <span>AAMS RSUA — Anesthesia Asset Management System</span>
+        </div>
+      </div>
 
       <!-- TAB 1: DASHBOARD -->
       <section id="tab-dashboard" class="tab-panel active">
