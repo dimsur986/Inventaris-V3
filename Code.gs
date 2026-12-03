@@ -22,6 +22,15 @@
  * 11. Audit log: akses ditolak, akun terkunci, dan nilai sebelum/sesudah pada updateAsset.
  * 12. Rumus sheet memakai nomor baris nyata (bukan INDIRECT) dan huruf kolom ASSETS dicari dari header.
  *
+ * REVISI v3.1
+ *  - Action baru deleteAsset (hak akses can_delete): menghapus alat dari daftar aktif (soft delete,
+ *    baris tetap ada di sheet supaya riwayat kalibrasi/maintenance/mutasi tidak yatim) + audit log.
+ *  - Kolom biaya/harga (ASSETS.harga_pengadaan, MAINTENANCE.biaya_perbaikan) TIDAK lagi dibaca,
+ *    divalidasi, atau dikirim ke frontend/export. Kolomnya tetap ada di sheet (urutan kolom tidak
+ *    berubah); baris baru diisi kosong pada posisi kolom tersebut.
+ *  - Kartu QR publik: ditambah kategori, status kalibrasi, dan catatan singkat (lihat PUBLIC_SHOW_NOTES).
+ *  - Referensi gedung/lantai lama ("Gedung Bedah Sentral Lantai 2") tidak dikirim ke frontend.
+ *
  * KOLOM BARU (opsional, tambahkan di sheet bila ingin memakai fiturnya)
  *  - ROLES: can_manage_users (wajib disarankan), can_transfer, can_loan, can_maintenance,
  *           can_calibrate, can_manage_requirements, can_create_asset (bila kolom tidak ada -> fallback ke
@@ -64,6 +73,7 @@ const ACTION_PERMISSIONS = {
   createAsset:       ['can_create_asset', 'can_create'],
   updateAsset:       ['can_edit'],
   deactivateAsset:   ['can_delete'],
+  deleteAsset:       ['can_delete'],
   createTransfer:    ['can_transfer', 'can_create'],
   createLoan:        ['can_loan', 'can_create'],
   returnLoan:        ['can_loan', 'can_edit'],
@@ -105,9 +115,16 @@ const LOAN_COL = {
 };
 
 // Kartu QR publik (tanpa login) HANYA mengirim field berikut (lihat getPublicAssetByQR):
-//   asset_id, nomor_inventaris, nama_alat, nomor_seri, lokasi, kondisi, status_operasional,
-//   tanggal_kalibrasi_berikutnya, terakhir_dicek, terakhir_dicek_sumber
-// DILARANG ditambahkan: harga, vendor, penanggung jawab, URL internal, public_token, data user/role.
+//   asset_id, nomor_inventaris, nama_alat, nomor_seri, kategori, lokasi, kondisi, status_operasional,
+//   status_kalibrasi, tanggal_kalibrasi_berikutnya, terakhir_dicek, terakhir_dicek_sumber, catatan
+// DILARANG ditambahkan: harga/biaya, vendor, penanggung jawab, URL internal, public_token, data user/role.
+const PUBLIC_SHOW_NOTES = true;      // false = kolom ASSETS.keterangan tidak pernah tampil di kartu publik
+const PUBLIC_NOTE_MAX = 120;         // catatan singkat dipotong sampai panjang ini
+
+// Kolom biaya/harga: tidak pernah dikirim ke frontend maupun export (kolom di sheet dibiarkan).
+const COST_FIELDS = ['harga_pengadaan', 'biaya_perbaikan'];
+// Referensi lokasi lama yang sudah dihapus dari tampilan aplikasi.
+const LEGACY_BUILDING_RE = /Gedung\s+Bedah\s+Sentral(?:\s+Lantai\s*2)?/gi;
 // Kolom ASSETS opsional untuk "waktu pengecekan terakhir" (diisi oleh aksi cepat di Tahap 2).
 const LAST_CHECK_COL = 'terakhir_dicek';
 
@@ -186,6 +203,9 @@ function handleRequest(e, method) {
       case 'deactivateAsset':
         requirePermission_(session, action);
         return jsonResponse(withLock_(() => deactivateAsset(payload.asset_id, u)));
+      case 'deleteAsset':
+        requirePermission_(session, action);
+        return jsonResponse(withLock_(() => deleteAsset(payload.asset_id || d.asset_id, u)));
       case 'createTransfer':
         requirePermission_(session, action);
         return jsonResponse(withLock_(() => createTransfer(d, u)));
@@ -783,6 +803,15 @@ function requireUserAdmin_(session) {
 // DATA RETRIEVAL & QR PUBLIC VIEW
 // ==========================================
 
+// Salinan baris tanpa kolom tertentu (dipakai agar kolom biaya/harga tidak pernah keluar dari server).
+function omitFields_(rows, fields) {
+  return rows.map(r => {
+    const o = Object.assign({}, r);
+    fields.forEach(f => { delete o[f]; });
+    return o;
+  });
+}
+
 function getInitialData(session) {
   const isAdmin = canManageUsers_(session.role);
   const u = session.user;
@@ -797,11 +826,11 @@ function getInitialData(session) {
       unit_tugas: meRow.unit_tugas || '',
       role: session.role
     },
-    locations: getSheetObjects(SHEET_NAMES.LOCATIONS),
+    locations: omitFields_(getSheetObjects(SHEET_NAMES.LOCATIONS), ['gedung_lantai']),
     categories: getSheetObjects(SHEET_NAMES.CATEGORIES),
-    assets: getSheetObjects(SHEET_NAMES.ASSETS).filter(a => isActive_(a.status_aktif)),
+    assets: omitFields_(getSheetObjects(SHEET_NAMES.ASSETS).filter(a => isActive_(a.status_aktif)), COST_FIELDS),
     calibrations: getSheetObjects(SHEET_NAMES.CALIBRATION),
-    maintenances: getSheetObjects(SHEET_NAMES.MAINTENANCE),
+    maintenances: omitFields_(getSheetObjects(SHEET_NAMES.MAINTENANCE), COST_FIELDS),
     transfers: getSheetObjects(SHEET_NAMES.TRANSFERS),
     loans: getSheetObjects(SHEET_NAMES.LOANS),
     usage_logs: getSheetObjects(SHEET_NAMES.USAGE),
@@ -956,7 +985,7 @@ const EXPORT_SHEETS = {
   MAINTENANCE: SHEET_NAMES.MAINTENANCE,
   REQUIREMENTS: SHEET_NAMES.REQUIREMENTS
 };
-const EXPORT_HIDDEN_COLS = ['public_token'];
+const EXPORT_HIDDEN_COLS = ['public_token'].concat(COST_FIELDS);   // token rahasia + kolom biaya/harga tidak ikut diekspor
 
 /**
  * Mengembalikan isi sheet apa adanya: urutan kolom & nama header sama dengan Google Sheet,
@@ -1068,8 +1097,19 @@ function getPublicAssetByQR(assetId, publicToken) {
   const maintenances = getSheetObjects(SHEET_NAMES.MAINTENANCE).filter(m => sameId_(m.asset_id, assetId));
 
   const loc = locations.find(l => sameId_(l.location_id, asset.location_id));
+  const cat = getSheetObjects(SHEET_NAMES.CATEGORIES).find(c => sameId_(c.category_id, asset.category_id));
   const latestCal = pickLatest_(calibrations, 'tanggal_kalibrasi');
   const lastCheck = getLastCheckInfo_(rec, assetId, calibrations, maintenances);
+  // Buang sisa referensi gedung lama + rapikan spasi/tanda baca di tepi teks.
+  const clean = v => String(v === undefined || v === null ? '' : v)
+    .replace(LEGACY_BUILDING_RE, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s,;\-]+|[\s,;\-]+$/g, '');
+  let catatan = '';
+  if (PUBLIC_SHOW_NOTES) {
+    catatan = clean(asset.keterangan);
+    if (catatan.length > PUBLIC_NOTE_MAX) catatan = catatan.slice(0, PUBLIC_NOTE_MAX - 1).trim() + '...';
+  }
 
   // WHITELIST eksplisit: hanya field di bawah ini yang keluar tanpa login.
   return {
@@ -1079,12 +1119,15 @@ function getPublicAssetByQR(assetId, publicToken) {
       nomor_inventaris: asset.nomor_inventaris,
       nama_alat: asset.nama_alat,
       nomor_seri: asset.nomor_seri,
-      lokasi: loc ? loc.nama_lokasi : asset.location_id,
+      kategori: cat ? cat.nama_kategori : '',
+      lokasi: loc ? clean(loc.nama_lokasi) : asset.location_id,
       kondisi: asset.kondisi,
       status_operasional: asset.status_operasional,
+      status_kalibrasi: latestCal ? String(latestCal.status_kalibrasi || '') : '',
       tanggal_kalibrasi_berikutnya: latestCal ? String(latestCal.tanggal_berikutnya || '') : '',
       terakhir_dicek: lastCheck.waktu,
-      terakhir_dicek_sumber: lastCheck.sumber
+      terakhir_dicek_sumber: lastCheck.sumber,
+      catatan: catatan
     }
   };
 }
@@ -1189,7 +1232,7 @@ function createAsset(data, user) {
     str_(data.spesifikasi, 'Spesifikasi', 2000),
     tahun,
     isoDate_(data.tanggal_pengadaan, 'Tanggal pengadaan', false),
-    num_(data.harga_pengadaan, 'Harga pengadaan'),
+    '',   // kolom harga_pengadaan: tidak lagi dipakai, dibiarkan kosong agar urutan kolom sheet tetap sama
     str_(data.vendor, 'Vendor', 200),
     locationId,
     kondisi,
@@ -1249,8 +1292,7 @@ function updateAsset(data, user) {
   if (data.keterangan !== undefined) changes.keterangan = str_(data.keterangan, 'Keterangan', 1000);
   if (data.status_kewajiban_kalibrasi !== undefined) changes.status_kewajiban_kalibrasi = str_(data.status_kewajiban_kalibrasi, 'Status kewajiban kalibrasi', 50);
   if (data.tanggal_pengadaan !== undefined) changes.tanggal_pengadaan = isoDate_(data.tanggal_pengadaan, 'Tanggal pengadaan', false);
-  // Harga hanya berubah bila memang dikirim (versi lama menimpa jadi 0 saat tidak dikirim).
-  if (data.harga_pengadaan !== undefined) changes.harga_pengadaan = num_(data.harga_pengadaan, 'Harga pengadaan');
+  // Kolom harga_pengadaan sengaja tidak diproses (fitur biaya/harga dihapus); nilai lama di sheet tidak disentuh.
   if (data.tahun_pengadaan !== undefined) {
     const thisYear = new Date().getFullYear();
     const tahun = Number(data.tahun_pengadaan);
@@ -1292,6 +1334,27 @@ function deactivateAsset(assetId, user) {
   updateAssetFields_(assetId, { status_aktif: 'Nonaktif', status_operasional: 'Nonaktif' });
   writeAuditLog(user.user_id, user.role_id, 'DEACTIVATE', 'ASSETS', assetId, 'Menonaktifkan aset ' + rec.obj.nama_alat);
   return { success: true, message: 'Aset berhasil dinonaktifkan.' };
+}
+
+// Hapus alat dari daftar aktif. SOFT DELETE: baris tetap ada di sheet ASSETS (status_aktif = 'Nonaktif')
+// supaya riwayat kalibrasi, maintenance, mutasi, dan penggunaan tidak kehilangan rujukan, dan dapat
+// dipulihkan manual lewat sheet bila salah hapus. QR publik alat ini otomatis menjadi "tidak ditemukan".
+function deleteAsset(assetId, user) {
+  assetId = str_(assetId, 'ID alat', 50, true);
+  const rec = getAssetRecord_(assetId);
+  if (!rec) fail_('Aset tidak ditemukan.');
+  if (!isActive_(rec.obj.status_aktif)) fail_('Aset sudah dihapus sebelumnya.');
+  if (String(rec.obj.status_operasional) === 'Dipinjam' || hasOpenLoan_(assetId)) {
+    fail_('Alat masih dalam peminjaman. Selesaikan pengembalian sebelum menghapus.');
+  }
+  updateAssetFields_(assetId, { status_aktif: 'Nonaktif', status_operasional: 'Nonaktif' });
+  writeAuditLog(user.user_id, user.role_id, 'DELETE', 'ASSETS', assetId,
+    'Menghapus aset ' + rec.obj.nama_alat + ' (' + rec.obj.nomor_inventaris + ')');
+  return {
+    success: true,
+    asset_id: assetId,
+    message: 'Alat "' + rec.obj.nama_alat + '" (' + rec.obj.nomor_inventaris + ') berhasil dihapus.'
+  };
 }
 
 function createTransfer(data, user) {
@@ -1508,7 +1571,7 @@ function createMaintenance(data, user) {
     user.user_id,
     str_(data.teknisi_id, 'Teknisi', 50),
     tindakan,
-    num_(data.biaya_perbaikan, 'Biaya perbaikan'),
+    '',   // kolom biaya_perbaikan: tidak lagi dipakai, dibiarkan kosong agar urutan kolom sheet tetap sama
     tanggalSelesai,
     statusPerbaikan,
     dokumentasiUrl

@@ -2,6 +2,12 @@
  * ANESTHESIA ASSET MANAGEMENT SYSTEM (AAMS) - RSUA
  * Frontend Controller (Synced with Backend v3)
  * Tahap 1: kartu ringkas QR publik, login cepat, returnTo (deep link aset + aksi)
+ *
+ * REVISI (app.js?v=10)
+ *  1. Tombol "Hapus" per baris Master Inventaris + dialog konfirmasi + action backend deleteAsset.
+ *  2. Referensi "Gedung Bedah Sentral Lantai 2" dihapus dari tampilan (kartu lokasi, kartu QR publik).
+ *  3. Field biaya/harga dihapus dari form alat, form maintenance, dan export.
+ *  4. Kartu QR publik dirapikan (kategori, status kalibrasi, catatan, layout HP).
  */
 
 const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzye27ka68PT4_qaB2iw2UQdM9eTkPRJyOOI7cAUjAq8yaxZojj2PxSoqnTiaol8xAj1A/exec';
@@ -572,7 +578,9 @@ function renderAssetsTable() {
   const start = (STATE.assetPage - 1) * STATE.assetPageSize;
   const paged = filtered.slice(start, start + STATE.assetPageSize);
 
-  document.querySelector('#assetsTable tbody').innerHTML = paged.map(a => `
+  document.querySelector('#assetsTable tbody').innerHTML = !paged.length
+    ? '<tr><td colspan="8" class="empty-row">Tidak ada alat yang cocok.</td></tr>'
+    : paged.map(a => `
     <tr>
       <td><strong>${esc(a.nomor_inventaris)}</strong><br><small>${esc(a.asset_id)}</small></td>
       <td>${esc(a.nama_alat)}</td>
@@ -582,8 +590,11 @@ function renderAssetsTable() {
       <td><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${esc(a.kondisi)}</span></td>
       <td><span class="badge badge-info">${esc(a.status_operasional)}</span></td>
       <td>
-        <button class="btn btn-secondary btn-sm" onclick='openAssetDetailModal("${esc(a.asset_id)}")'>Detail</button>
-        ${can('updateAsset') ? `<button class="btn btn-primary btn-sm" onclick='openAssetFormModal("${esc(a.asset_id)}")'>Edit</button>` : ''}
+        <div class="action-group">
+          <button class="btn btn-secondary btn-sm" onclick='openAssetDetailModal("${esc(a.asset_id)}")'>Detail</button>
+          ${can('updateAsset') ? `<button class="btn btn-primary btn-sm" onclick='openAssetFormModal("${esc(a.asset_id)}")'>Edit</button>` : ''}
+          ${can('deleteAsset') ? `<button class="btn btn-danger btn-sm" onclick='confirmDeleteAsset("${esc(a.asset_id)}")'>Hapus</button>` : ''}
+        </div>
       </td>
     </tr>
   `).join('');
@@ -598,9 +609,102 @@ function renderAssetsTable() {
   `;
 }
 
+// ------------------------------------------------------------------
+// HAPUS ALAT (dialog konfirmasi -> API deleteAsset -> state -> render ulang)
+// ------------------------------------------------------------------
+
+function confirmDeleteAsset(assetId) {
+  if (!can('deleteAsset')) return showToast('Anda tidak memiliki hak akses untuk menghapus alat.', 'error');
+  const a = STATE.data.assets.find(x => x.asset_id === assetId);
+  if (!a) return showToast('Alat tidak ditemukan atau sudah dihapus.', 'warning');
+
+  openModal('Konfirmasi Hapus Alat', `
+    <p style="margin-bottom:12px;">Anda yakin ingin menghapus alat berikut?</p>
+    <dl class="detail-grid">
+      <dt>Nama Alat</dt><dd><strong>${esc(a.nama_alat)}</strong></dd>
+      <dt>No. Inventaris</dt><dd><strong>${esc(a.nomor_inventaris)}</strong></dd>
+      <dt>ID Alat</dt><dd>${esc(a.asset_id)}</dd>
+      <dt>Lokasi</dt><dd>${esc(getLocationName(a.location_id) || '-')}</dd>
+    </dl>
+    <div class="confirm-note">Alat akan dihapus dari daftar inventaris aktif dan QR Code-nya tidak lagi dapat dibuka. Alat yang masih dipinjam tidak dapat dihapus.</div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-secondary" id="btnDeleteCancel">Batal</button>
+      <button type="button" class="btn btn-danger btn-danger-solid" id="btnDeleteConfirm">Ya, Hapus</button>
+    </div>`);
+
+  document.getElementById('btnDeleteCancel').addEventListener('click', closeModal);
+  const confirmBtn = document.getElementById('btnDeleteConfirm');
+  confirmBtn.addEventListener('click', () => executeDeleteAsset(assetId, confirmBtn));
+}
+
+async function executeDeleteAsset(assetId, btn) {
+  const a = STATE.data.assets.find(x => x.asset_id === assetId);
+  if (!a) { closeModal(); return showToast('Alat tidak ditemukan atau sudah dihapus.', 'warning'); }
+  const label = `${a.nama_alat} (${a.nomor_inventaris})`;
+  const cancelBtn = document.getElementById('btnDeleteCancel');
+  if (cancelBtn) cancelBtn.disabled = true;
+  setLoading(btn, true, 'Menghapus...');
+  try {
+    const res = await apiCall('deleteAsset', { asset_id: assetId });
+    if (!res.success) {
+      if (res.must_change_password) return;
+      if (String(res.message).includes('Sesi')) { handleLogout(); return; }
+      showToast(res.message || `Gagal menghapus alat ${label}.`, 'error', 6000);
+      return;
+    }
+    removeAssetFromState_(assetId);
+    closeModal();
+    showToast(res.message || `Alat ${label} berhasil dihapus.`, 'success');
+  } catch (err) {
+    showToast(`Tidak dapat terhubung ke server. Alat ${label} belum dihapus.`, 'error', 6000);
+  } finally {
+    setLoading(btn, false);
+    if (cancelBtn) cancelBtn.disabled = false;
+  }
+}
+
+// Buang alat dari STATE lalu render ulang semua tampilan yang bergantung padanya,
+// tanpa mereset filter, halaman, maupun lokasi terpilih milik pengguna.
+function removeAssetFromState_(assetId) {
+  STATE.data.assets = STATE.data.assets.filter(x => x.asset_id !== assetId);
+
+  // Dropdown generator QR (hanya opsi ini; filter lain jangan disentuh)
+  const qrSel = document.getElementById('qrAssetSelect');
+  if (qrSel) {
+    const wasSelected = qrSel.value === assetId;
+    Array.from(qrSel.options).forEach(o => { if (o.value === assetId) o.remove(); });
+    if (wasSelected) { qrSel.value = ''; generateSelectedAssetQR(); }
+  }
+
+  const selectedLoc = document.querySelector('.loc-card.selected');
+  const selectedLocId = selectedLoc ? selectedLoc.dataset.loc : '';
+
+  renderDashboard();            // KPI + grafik + peringatan
+  renderAssetsTable();          // tabel (halaman otomatis disesuaikan bila kosong)
+  renderLocationsView();
+  if (selectedLocId && STATE.data.locations.some(l => l.location_id === selectedLocId)) selectLocationCard(selectedLocId);
+  renderLocationsAdminTable();  // jumlah alat per lokasi
+}
+
 function changeAssetPage(delta) {
   STATE.assetPage += delta;
   renderAssetsTable();
+}
+
+// Referensi gedung/lantai lama dihapus dari seluruh tampilan. Subjudul kartu lokasi hanya memakai
+// keterangan/deskripsi lokasi (bila ada) setelah dibersihkan dari sisa teks lama.
+const LEGACY_BUILDING_RE = /Gedung\s+Bedah\s+Sentral(?:\s+Lantai\s*2)?/gi;
+
+function stripLegacyBuilding_(text) {
+  return String(text === undefined || text === null ? '' : text)
+    .replace(LEGACY_BUILDING_RE, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s,;\-]+|[\s,;\-]+$/g, '');
+}
+
+function locationSubtitle_(l) {
+  const key = ['keterangan', 'deskripsi'].find(k => l && l[k]);
+  return key ? stripLegacyBuilding_(l[key]) : '';
 }
 
 function renderLocationsView() {
@@ -611,7 +715,7 @@ function renderLocationsView() {
       <div class="loc-card" data-loc="${esc(l.location_id)}" onclick="selectLocationCard('${esc(l.location_id)}')">
         <strong>${esc(l.nama_lokasi)}</strong>
         <div style="font-size:22px; font-weight:800; color:var(--navy); margin:6px 0;">${count} Unit</div>
-        <small class="text-muted">${esc(l.gedung_lantai || '')}</small>
+        ${locationSubtitle_(l) ? `<small class="text-muted">${esc(locationSubtitle_(l))}</small>` : ''}
       </div>
     `;
   }).join('');
@@ -963,14 +1067,34 @@ function daysUntilIso_(iso) {
   return Math.round((target - today) / 86400000);
 }
 
-function calibrationCellHtml_(iso) {
+// Status kalibrasi untuk kartu publik: badge status + tanggal berlaku sampai.
+// Dihitung dari tanggal kalibrasi berikutnya; bila tanggal tidak ada, memakai teks status dari server.
+function calibrationCellHtml_(iso, status) {
   const label = fmtDateId_(iso);
-  if (!label) return '-<small>Belum ada data kalibrasi</small>';
+  const st = String(status || '').trim();
+  if (!label) {
+    if (!st) return '-<small>Belum ada data kalibrasi</small>';
+    return `<span class="badge ${st === 'Valid' ? 'badge-success' : (st === 'Terlambat' ? 'badge-danger' : 'badge-warn')}">${esc(st)}</span>`;
+  }
   const days = daysUntilIso_(iso);
+  const until = `<small>Berlaku sampai ${esc(label)}</small>`;
   if (days === null) return esc(label);
-  if (days < 0) return `${esc(label)}<small><span class="badge badge-danger">Lewat ${Math.abs(days)} hari</span></small>`;
-  if (days <= 30) return `${esc(label)}<small><span class="badge badge-warn">${days === 0 ? 'Jatuh tempo hari ini' : days + ' hari lagi'}</span></small>`;
-  return esc(label);
+  if (days < 0) return `<span class="badge badge-danger">Terlambat ${Math.abs(days)} hari</span>${until}`;
+  if (days === 0) return `<span class="badge badge-warn">Jatuh tempo hari ini</span>${until}`;
+  if (days <= 30) return `<span class="badge badge-warn">${days} hari lagi</span>${until}`;
+  return `<span class="badge badge-success">Valid</span>${until}`;
+}
+
+// Satu baris label-nilai pada kartu publik (label kiri, nilai kanan).
+function pqRow_(label, valueHtml, extraCls) {
+  return `<div class="pq-row${extraCls ? ' ' + extraCls : ''}"><span class="pq-label">${esc(label)}</span><span class="pq-value">${valueHtml}</span></div>`;
+}
+
+function conditionBadgeHtml_(kondisi) {
+  const k = String(kondisi || '').trim();
+  if (!k) return '-';
+  const cls = k === 'Baik' ? 'badge-success' : (k === 'Rusak Ringan' ? 'badge-warn' : 'badge-danger');
+  return `<span class="badge ${cls}">${esc(k)}</span>`;
 }
 
 function lastCheckCellHtml_(a) {
@@ -1034,17 +1158,20 @@ async function renderPublicQrPage(cleanId, publicToken) {
     }
     publicQrCtx = { assetId: resolvedId, token: publicToken || '' };
 
+    const catatan = stripLegacyBuilding_(a.catatan);
     box.innerHTML = `
       ${logo}
       <div class="brand-badge">AAMS RSUA • KARTU RINGKAS ALAT</div>
       <h2 class="pq-name">${esc(a.nama_alat || '-')}</h2>
       <div class="pq-list">
-        <div class="pq-row"><span class="pq-label">Kode Aset</span><span class="pq-value" style="font-family:monospace">${esc(a.nomor_inventaris || '-')}<small>${esc(resolvedId)}</small></span></div>
-        <div class="pq-row"><span class="pq-label">Serial Number</span><span class="pq-value">${esc(a.nomor_seri || '-')}</span></div>
-        <div class="pq-row"><span class="pq-label">Lokasi Saat Ini</span><span class="pq-value">${esc(a.lokasi || '-')}</span></div>
-        <div class="pq-row"><span class="pq-label">Status Kondisi</span><span class="pq-value"><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${esc(a.kondisi || '-')}</span><small>${esc(a.status_operasional || '')}</small></span></div>
-        <div class="pq-row"><span class="pq-label">Kalibrasi Berikutnya</span><span class="pq-value">${calibrationCellHtml_(a.tanggal_kalibrasi_berikutnya)}</span></div>
-        <div class="pq-row"><span class="pq-label">Pengecekan Terakhir</span><span class="pq-value">${lastCheckCellHtml_(a)}</span></div>
+        ${pqRow_('No. Inventaris', `<span class="pq-mono">${esc(a.nomor_inventaris || '-')}</span><small>ID: ${esc(resolvedId)}</small>`)}
+        ${pqRow_('Kategori', esc(a.kategori || '-'))}
+        ${pqRow_('Serial Number', esc(a.nomor_seri || '-'))}
+        ${pqRow_('Lokasi', esc(stripLegacyBuilding_(a.lokasi) || '-'))}
+        ${pqRow_('Kondisi', conditionBadgeHtml_(a.kondisi) + (a.status_operasional ? `<small>${esc(a.status_operasional)}</small>` : ''))}
+        ${pqRow_('Status Kalibrasi', calibrationCellHtml_(a.tanggal_kalibrasi_berikutnya, a.status_kalibrasi))}
+        ${pqRow_('Pengecekan Terakhir', lastCheckCellHtml_(a))}
+        ${catatan ? pqRow_('Catatan', esc(catatan), 'pq-row-note') : ''}
       </div>
       <div class="pq-actions">
         <button type="button" class="pq-btn pq-btn-primary" data-qr-action="cek">${esc(QR_ACTIONS.cek)}</button>
@@ -1282,6 +1409,7 @@ const ACTION_PERMS = {
   createAsset: ['can_create_asset', 'can_create'],
   updateAsset: ['can_edit'],
   deactivateAsset: ['can_delete'],
+  deleteAsset: ['can_delete'],
   createTransfer: ['can_transfer', 'can_create'],
   createLoan: ['can_loan', 'can_create'],
   returnLoan: ['can_loan', 'can_edit'],
@@ -1439,7 +1567,6 @@ function openAssetFormModal(assetId) {
       ${field('Tahun Pengadaan', 'tahun_pengadaan', { type: 'number', value: v('tahun_pengadaan') ? Math.round(Number(v('tahun_pengadaan'))) : '', attrs: 'min="1900" max="2100"' })}
       ${field('Tanggal Pengadaan', 'tanggal_pengadaan', { type: 'date', value: v('tanggal_pengadaan') })}
     </div>
-    ${field('Harga Pengadaan (Rp)', 'harga_pengadaan', { type: 'number', value: v('harga_pengadaan'), attrs: 'min="0" step="any"' })}
     <div class="form-row">
       ${selectField('Kondisi', 'kondisi', optionsHtml(KONDISI_LIST.map(k => ({ v: k, l: k })), v('kondisi') || 'Baik'))}
       ${selectField('Status Operasional', 'status_operasional', optionsHtml(statusOpts.map(k => ({ v: k, l: k })), v('status_operasional') || 'Tersedia'))}
@@ -1549,10 +1676,7 @@ function openMaintenanceModal(presetAssetId) {
     ${textareaField('Deskripsi Kerusakan / Pekerjaan', 'deskripsi_kerusakan')}
     ${selectField('Teknisi', 'teknisi_id', optionsHtml(userChoices(), '', '-- Belum ditentukan --'))}
     ${textareaField('Tindakan Perbaikan', 'tindakan_perbaikan')}
-    <div class="form-row">
-      ${field('Biaya (Rp)', 'biaya_perbaikan', { type: 'number', attrs: 'min="0" step="any"' })}
-      ${field('Tanggal Selesai', 'tanggal_selesai', { type: 'date' })}
-    </div>
+    ${field('Tanggal Selesai', 'tanggal_selesai', { type: 'date' })}
     <div class="form-row">
       ${selectField('Shift', 'shift', optionsHtml(['Pagi', 'Siang', 'Malam'].map(k => ({ v: k, l: k })), '', '-- Tidak diisi --'))}
       ${selectField('Status Kesiapan (WhatsApp)', 'status_kesiapan', optionsHtml(['SIAP PAKAI', 'PERLU PERHATIAN', 'STOP PAKAI'].map(k => ({ v: k, l: k })), '', 'Otomatis dari kondisi alat'))}
@@ -1801,7 +1925,7 @@ function renderLocationsAdminTable() {
   tbody.innerHTML = rows.length ? rows.map(l => {
     const count = STATE.data.assets.filter(a => a.location_id === l.location_id).length;
     return `<tr>
-      <td><strong>${esc(l.nama_lokasi)}</strong>${descKey && l[descKey] ? `<br><small class="text-muted">${esc(l[descKey])}</small>` : ''}</td>
+      <td><strong>${esc(l.nama_lokasi)}</strong>${descKey && stripLegacyBuilding_(l[descKey]) ? `<br><small class="text-muted">${esc(stripLegacyBuilding_(l[descKey]))}</small>` : ''}</td>
       <td>${esc(l.location_id)}</td>
       <td>${count}</td>
       <td>
@@ -1819,7 +1943,7 @@ function openLocationModal(locationId) {
   const descKey = locationDescKey();
   const body = `
     ${field('Nama Lokasi', 'nama_lokasi', { required: true, value: loc ? loc.nama_lokasi : '', attrs: 'maxlength="100"' })}
-    ${descKey ? field('Keterangan', 'keterangan', { value: loc ? (loc[descKey] || '') : '', attrs: 'maxlength="300"' }) : ''}
+    ${descKey ? field('Keterangan', 'keterangan', { value: loc ? stripLegacyBuilding_(loc[descKey]) : '', attrs: 'maxlength="300"' }) : ''}
   `;
   openModal(loc ? 'Ubah Lokasi' : 'Tambah Lokasi', formShell('formLoc', body, loc ? 'Simpan Perubahan' : 'Simpan Lokasi'));
   bindForm('formLoc', loc ? 'updateLocation' : 'createLocation', fd => {
@@ -1883,14 +2007,25 @@ async function toggleUserStatus(userId, activate) {
 // ==========================================
 
 const EXPORT_MAP = { ASSETS: 'assets', CALIBRATION: 'calibrations', MAINTENANCE: 'maintenances', REQUIREMENTS: 'requirements' };
-const EXPORT_HIDDEN_COLS = ['public_token'];   // token rahasia QR tidak ikut diekspor
+const EXPORT_HIDDEN_COLS = ['public_token', 'harga_pengadaan', 'biaya_perbaikan'];   // token rahasia QR + kolom biaya/harga tidak ikut diekspor
+
+// Buang kolom tersembunyi dari tabel export (berlaku juga bila server lama masih mengirimnya).
+function stripHiddenExportCols_(table) {
+  const keep = [];
+  table.headers.forEach((h, i) => { if (EXPORT_HIDDEN_COLS.indexOf(String(h).trim()) === -1) keep.push(i); });
+  if (keep.length === table.headers.length) return table;
+  return Object.assign({}, table, {
+    headers: keep.map(i => table.headers[i]),
+    rows: table.rows.map(r => keep.map(i => r[i]))
+  });
+}
 
 // Ambil isi sheet apa adanya dari server (urutan kolom & seluruh baris sama dengan Google Sheet).
 // Bila server tidak bisa dihubungi, pakai data yang sudah dimuat di aplikasi.
 async function fetchExportTable(sheetName) {
   try {
     const res = await apiCall('getExportData', { data: { sheet: sheetName } });
-    if (res && res.success && res.data && res.data.headers.length) return res.data;
+    if (res && res.success && res.data && res.data.headers.length) return stripHiddenExportCols_(res.data);
   } catch (err) { /* fallback di bawah */ }
   const objs = STATE.data[EXPORT_MAP[sheetName]] || [];
   if (!objs.length) return null;

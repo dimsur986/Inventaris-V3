@@ -151,8 +151,16 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 
 /* ---------- QR LABEL ---------- */
 .qr-label-preview { display: flex; align-items: center; gap: 16px; border: 2px dashed #CBD5E1; padding: 16px; border-radius: var(--radius); background: #fff; margin-top: 10px; }
-.qr-label-meta strong { display: block; font-size: 15px; color: var(--navy); }
-.qr-label-meta span { display: block; font-family: monospace; margin: 4px 0; }
+/* TAHAP 3: nama alat panjang WAJIB tidak terpotong -> bungkus kata, jangan satu baris/ellipsis. */
+.qr-label-meta strong { display: block; font-size: 15px; color: var(--navy); white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.qr-label-meta span { display: block; font-family: monospace; margin: 4px 0; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+/* Quiet zone putih di sekeliling QR (>= 4 modul) supaya tetap terbaca scanner di pencahayaan
+   ruang operasi, mengikuti correctLevel 'M' + width 132px yang dipakai generateSelectedAssetQR(). */
+#qrCanvas { background: #fff; padding: 15px; display: inline-block; line-height: 0; flex-shrink: 0; }
+#qrPreviewBox::before {
+  content: 'Instalasi Anestesi'; display: block; font-weight: 700; font-size: 11px;
+  letter-spacing: .5px; text-transform: uppercase; color: var(--navy); margin-bottom: 6px;
+}
 
 /* ---------- MODAL ---------- */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(8, 43, 77, .55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
@@ -172,10 +180,94 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .report-buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 
-/* ---------- PUBLIC QR SCREEN ---------- */
-.public-qr-wrapper { min-height: 100vh; background: var(--bg); padding: 20px; display: flex; justify-content: center; align-items: flex-start; }
+/* ---------- PUBLIC QR SCREEN: kartu hasil scan tanpa login ---------- */
+#publicQrScreen,
+.public-qr-wrapper {
+  min-height: 100vh; min-height: 100dvh; background: var(--bg);
+  padding: 20px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  display: flex; justify-content: center; align-items: flex-start;
+  overflow-x: hidden;
+}
+#publicQrContent,
+.public-qr-card {
+  background: #fff; width: 100%; max-width: 480px; min-width: 0; margin: 0 auto;
+  border-radius: 16px; padding: 24px 20px; border-top: 6px solid var(--teal);
+  box-shadow: var(--shadow); text-align: center;
+  overflow-wrap: anywhere; word-break: break-word;
+}
 .public-qr-logo { display: block; height: 48px; width: auto; max-width: 100%; margin: 0 auto 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); box-sizing: content-box; }
-.public-qr-card { background: #fff; width: 100%; max-width: 480px; border-radius: 16px; padding: 24px; border-top: 6px solid var(--teal); box-shadow: var(--shadow); }
+#publicQrContent .brand-badge { margin-bottom: 8px; }
+#publicQrContent h3 { color: var(--navy); font-size: 18px; margin-bottom: 8px; }
+#publicQrContent > p { color: var(--text-muted); font-size: 13.5px; }
+
+/* Nama alat menonjol */
+.pq-name { color: var(--navy); margin: 4px 0 18px; font-size: 22px; font-weight: 800; line-height: 1.25; letter-spacing: -.2px; }
+
+/* Daftar label (kiri) - nilai (kanan) */
+.pq-list { text-align: left; border-top: 1px solid var(--border); }
+.pq-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--border); }
+.pq-label { flex: 0 0 38%; max-width: 38%; color: var(--text-muted); font-size: 12.5px; font-weight: 600; padding-top: 2px; }
+.pq-value { flex: 1 1 auto; min-width: 0; text-align: right; font-size: 14px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.pq-value small { display: block; color: var(--text-muted); font-size: 11.5px; font-weight: 400; margin-top: 3px; }
+.pq-value .badge { white-space: normal; text-align: center; }
+.pq-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; }
+/* Catatan singkat: teks bisa panjang, jadi tampil penuh lebar di bawah labelnya */
+.pq-row-note { flex-direction: column; gap: 4px; }
+.pq-row-note .pq-label { flex: none; max-width: none; padding-top: 0; }
+.pq-row-note .pq-value { text-align: left; width: 100%; font-weight: 400; line-height: 1.5; }
+
+/* Tombol aksi cepat: ramah sentuh di HP (tinggi >= 48px), kontras jelas */
+.pq-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+.pq-btn {
+  display: flex; align-items: center; justify-content: center; width: 100%;
+  min-height: 52px; padding: 12px 10px; border: none; border-radius: 10px;
+  font-size: 15px; font-weight: 700; line-height: 1.25; text-align: center; white-space: normal;
+  cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  transition: background .15s, transform .08s;
+}
+.pq-btn:active { transform: scale(.98); }
+.pq-btn:focus-visible { outline: 3px solid rgba(13, 148, 136, .45); outline-offset: 2px; }
+.pq-btn-primary { background: var(--blue); color: #fff; }
+.pq-btn-primary:hover { background: var(--navy); }
+.pq-btn-warn { background: var(--amber); color: #fff; }
+.pq-btn-warn:hover { background: #92400E; }
+.pq-btn-secondary { background: var(--bg); color: var(--navy); border: 1px solid #CBD5E1; }
+.pq-btn-secondary:hover { background: #E8EEF4; }
+.pq-actions .pq-btn:only-child { grid-column: 1 / -1; }
+
+/* Info sesi / login cepat di dasar kartu */
+.pq-session { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12.5px; line-height: 1.5; color: var(--text-muted); text-align: center; overflow-wrap: anywhere; }
+.pq-session strong { color: var(--text); }
+.pq-link { background: none; border: none; color: var(--blue); cursor: pointer; padding: 6px 4px; text-decoration: underline; font-size: inherit; font-weight: 600; touch-action: manipulation; }
+
+@media (max-width: 420px) {
+  #publicQrScreen, .public-qr-wrapper { padding: 12px 10px calc(20px + env(safe-area-inset-bottom, 0px)); }
+  #publicQrContent, .public-qr-card { padding: 20px 16px; border-radius: 14px; }
+  .pq-name { font-size: 20px; }
+  .pq-actions { grid-template-columns: 1fr; }
+}
+@media (max-width: 340px) {
+  .pq-row { flex-direction: column; gap: 3px; }
+  .pq-label { flex: none; max-width: none; padding-top: 0; }
+  .pq-value { text-align: left; width: 100%; }
+}
+
+/* Modal login cepat (Tahap 1) */
+#quickLoginModal.modal-backdrop { z-index: 1100; }
+#qlContext { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+#qlError { margin-bottom: 10px; }
+
+/* ---------- TAHAP 2: FORM AKSI CEPAT ---------- */
+.qa-preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 0 16px; }
+.qa-preset-btn { border: 2px solid var(--border); background: #fff; border-radius: var(--radius-sm); padding: 14px 10px; font-size: 14px; font-weight: 700; cursor: pointer; min-height: 52px; color: var(--text); transition: border-color .12s, background .12s; }
+.qa-preset-btn.qa-btn-good { color: var(--green); }
+.qa-preset-btn.qa-btn-warn { color: var(--amber); }
+.qa-preset-btn.qa-btn-info { color: var(--blue); }
+.qa-preset-btn:hover { border-color: currentColor; }
+.qa-preset-btn.qa-preset-active.qa-btn-good { background: var(--green-soft); border-color: var(--green); }
+.qa-preset-btn.qa-preset-active.qa-btn-warn { background: var(--amber-soft); border-color: var(--amber); }
+.qa-preset-btn.qa-preset-active.qa-btn-info { background: var(--blue-soft); border-color: var(--blue); }
+@media (max-width: 420px) { .qa-preset-grid { grid-template-columns: 1fr; } }
 
 /* ---------- TOAST ---------- */
 #toastContainer { position: fixed; top: 16px; right: 16px; z-index: 5000; display: flex; flex-direction: column; gap: 10px; width: min(380px, calc(100vw - 32px)); }
@@ -192,6 +284,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 .action-group { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn-danger { background: var(--red-soft); color: var(--red); }
 .btn-danger:hover { background: #FECACA; }
+/* Tombol konfirmasi hapus: merah penuh agar jelas ini tindakan destruktif */
+.btn-danger.btn-danger-solid { background: #DC2626; color: #fff; }
+.btn-danger.btn-danger-solid:hover { background: var(--red); }
+.confirm-note { background: var(--amber-soft); color: var(--amber); border-left: 4px solid #F59E0B; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 13px; }
+.data-table td .action-group { flex-wrap: nowrap; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .form-group small { display: block; margin-top: 4px; font-size: 12px; }
 .detail-grid { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 13px; margin-bottom: 14px; }
@@ -232,8 +329,24 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
   .app-container { display: block; }
   .tab-panel { padding: 0; }
   .card, .kpi-card { box-shadow: none; break-inside: avoid; }
-  /* Cetak label QR: hanya label yang tampil */
+  /* Cetak label QR: hanya label yang tampil, tanpa overlay layar lain (modal, sidebar, dst). */
   body.print-qr * { visibility: hidden; }
   body.print-qr #qrPreviewBox, body.print-qr #qrPreviewBox * { visibility: visible; }
-  body.print-qr #qrPreviewBox { position: absolute; left: 0; top: 0; margin: 0; border: 2px solid #000; }
+  body.print-qr {
+    background: #fff;   /* mencegah sisa warna backdrop modal tercetak sebagai blok abu-abu */
+  }
+  body.print-qr #qrPreviewBox {
+    position: absolute; left: 0; top: 0; margin: 0;
+    width: 60mm; height: 40mm; box-sizing: border-box;
+    /* overflow:visible (BUKAN hidden) -> nama alat panjang tetap tercetak utuh, melebihi 40mm
+       nominal bila perlu, daripada terpotong. Border tipis 1px: utuh di dalam area cetak @page
+       (margin:0, lihat printQrLabel() di app.js), tidak terpotong tepi kertas/printer. */
+    overflow: visible; border: 1px solid #000; background: #fff;
+    padding: 2mm; display: flex; flex-direction: column; justify-content: center;
+  }
+  body.print-qr #qrPreviewBox::before { font-size: 8.5px; margin-bottom: 1.5mm; }
+  body.print-qr .qr-label-preview { border: none; padding: 0; margin: 0; gap: 2mm; }
+  body.print-qr .qr-label-meta strong { font-size: 10px; }
+  body.print-qr .qr-label-meta span { font-size: 8px; margin: 1mm 0; }
+  body.print-qr #qrCanvas { padding: 1.5mm; }
 }
