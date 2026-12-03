@@ -200,6 +200,7 @@ function bindEvents() {
   document.getElementById('btnOpenAddAsset').addEventListener('click', () => openAssetFormModal());
   document.getElementById('btnOpenAddCal').addEventListener('click', openCalibrationModal);
   document.getElementById('btnOpenAddMnt').addEventListener('click', openMaintenanceModal);
+  document.getElementById('btnQuickReport').addEventListener('click', () => openMaintenanceModal());
   document.getElementById('btnOpenAddTrf').addEventListener('click', openTransferModal);
   document.getElementById('btnOpenAddLoan').addEventListener('click', openLoanModal);
   document.getElementById('btnOpenAddUsage').addEventListener('click', openUsageModal);
@@ -874,7 +875,7 @@ function isAdmin() {
 
 function applyPermissions() {
   const map = {
-    btnOpenAddAsset: 'createAsset', btnOpenAddCal: 'createCalibration', btnOpenAddMnt: 'createMaintenance',
+    btnOpenAddAsset: 'createAsset', btnOpenAddCal: 'createCalibration', btnOpenAddMnt: 'createMaintenance', btnQuickReport: 'createMaintenance',
     btnOpenAddTrf: 'createTransfer', btnOpenAddLoan: 'createLoan', btnOpenAddUsage: 'createUsageLog',
     btnOpenAddReq: 'saveRequirement'
   };

@@ -99,6 +99,14 @@
 
       <!-- TAB 1: DASHBOARD -->
       <section id="tab-dashboard" class="tab-panel active">
+        <!-- TOMBOL CEPAT: lapor kerusakan alat (otomatis kirim WhatsApp) -->
+        <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;justify-content:space-between;margin-bottom:16px;">
+          <div>
+            <strong>Lapor Kerusakan / Kondisi Alat</strong><br>
+            <small class="text-muted">Isi laporan, lampirkan foto atau video (maks. 10 detik), notifikasi WhatsApp terkirim otomatis.</small>
+          </div>
+          <button type="button" class="btn btn-primary" id="btnQuickReport" style="font-size:16px;padding:12px 22px;">+ Lapor Alat Sekarang</button>
+        </div>
         <div class="filter-bar">
           <select id="dashFilterLocation"><option value="">Semua Lokasi</option></select>
           <select id="dashFilterCategory"><option value="">Semua Kategori</option></select>
@@ -398,6 +406,6 @@
   </div>
 
   <script src="media-client.js?v=1"></script>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
