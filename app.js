@@ -4,7 +4,8 @@ async function renderPublicQrPage(assetId, publicToken) {
   document.getElementById('loginScreen').classList.add('hidden');
   screen.classList.remove('hidden');
   bindQuickLogin_();
-
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyOtvhJ5gdvCRerp6N0-VpF54LyRhQx3Lw3E7ZIW9Ff3brTdF253iDh9K2Qt947Xl27LA/exec';
+```[cite: 1]
   const logo = `<img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" class="public-qr-logo" width="137" height="48" onerror="this.style.display='none'" />`;
   const cleanId = String(assetId || '').trim();
   box.innerHTML = `${logo}<p>Memuat identitas alat medis (${esc(cleanId)})...</p>`;
