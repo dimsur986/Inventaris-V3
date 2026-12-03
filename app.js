@@ -200,7 +200,7 @@ function bindEvents() {
   document.getElementById('btnOpenAddAsset').addEventListener('click', () => openAssetFormModal());
   document.getElementById('btnOpenAddCal').addEventListener('click', openCalibrationModal);
   document.getElementById('btnOpenAddMnt').addEventListener('click', openMaintenanceModal);
-  document.getElementById('btnQuickReport').addEventListener('click', () => openMaintenanceModal());
+  document.getElementById('btnQuickReport').addEventListener('click', openQuickReport);
   document.getElementById('btnOpenAddTrf').addEventListener('click', openTransferModal);
   document.getElementById('btnOpenAddLoan').addEventListener('click', openLoanModal);
   document.getElementById('btnOpenAddUsage').addEventListener('click', openUsageModal);
@@ -741,6 +741,87 @@ function stopQrScanner() {
   document.getElementById('btnStopScan').classList.add('hidden');
 }
 
+// ==========================================
+// LAPOR ALAT CEPAT: SCAN QR -> FORM LAPORAN (atau isi manual)
+// ==========================================
+
+let quickScanner = null;
+
+// Hentikan kamera scan cepat. Aman dipanggil berulang; mengembalikan Promise.
+function stopQuickScanner() {
+  const sc = quickScanner;
+  quickScanner = null;
+  if (!sc) return Promise.resolve();
+  return sc.stop().catch(() => {}).then(() => { try { sc.clear(); } catch (_) { /* abaikan */ } });
+}
+
+function openQuickReport() {
+  if (!can('createMaintenance')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const options = STATE.data.assets.map(a => `<option value="${esc(a.nomor_inventaris + ' — ' + a.nama_alat)}"></option>`).join('');
+  openModal('Lapor Alat — Scan QR', `
+    <div id="quickScanBox">
+      <p class="text-muted">Arahkan kamera ke QR Code pada alat. Setelah terbaca, form laporan terbuka otomatis.</p>
+      <div id="quickScanReader" style="width:100%;max-width:400px;margin:0 auto;"></div>
+      <div id="quickScanMsg" class="text-muted" style="margin:8px 0;min-height:20px;" role="status"></div>
+      <hr>
+      <div class="form-group">
+        <label>QR tidak terbaca? Isi manual</label>
+        <input type="text" id="quickManualInput" list="quickManualList" autocomplete="off" placeholder="Ketik No. Inventaris / nama alat / kode aset" />
+        <datalist id="quickManualList">${options}</datalist>
+      </div>
+      <button type="button" class="btn btn-primary btn-block" id="btnQuickManual">Lanjut Isi Laporan</button>
+    </div>`);
+
+  const msg = text => { const el = document.getElementById('quickScanMsg'); if (el) el.textContent = text || ''; };
+
+  const goReport = assetId => {
+    stopQuickScanner().then(() => openMaintenanceModal(assetId));
+  };
+
+  // --- Manual ---
+  const findManual = raw => {
+    const q = String(raw || '').trim().toLowerCase();
+    if (!q) return { error: 'Ketik atau pilih alat terlebih dahulu.' };
+    const assets = STATE.data.assets;
+    const exact = assets.filter(a => `${a.nomor_inventaris} — ${a.nama_alat}`.toLowerCase() === q ||
+      String(a.asset_id).toLowerCase() === q || String(a.nomor_inventaris).toLowerCase() === q);
+    if (exact.length === 1) return { id: exact[0].asset_id };
+    const part = assets.filter(a => `${a.nomor_inventaris} ${a.nama_alat} ${a.asset_id} ${a.nomor_seri || ''}`.toLowerCase().includes(q));
+    if (part.length === 1) return { id: part[0].asset_id };
+    if (!part.length) return { error: 'Alat tidak ditemukan. Periksa penulisan atau pilih dari daftar.' };
+    return { error: `Ada ${part.length} alat yang cocok. Pilih salah satu dari daftar yang muncul.` };
+  };
+  const submitManual = () => {
+    const r = findManual(document.getElementById('quickManualInput').value);
+    if (r.error) { msg(r.error); return; }
+    goReport(r.id);
+  };
+  document.getElementById('btnQuickManual').addEventListener('click', submitManual);
+  document.getElementById('quickManualInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); submitManual(); }
+  });
+
+  // --- Kamera ---
+  if (typeof Html5Qrcode === 'undefined') { msg('Pemindai QR belum termuat. Gunakan isi manual di bawah.'); return; }
+  let handled = false;
+  quickScanner = new Html5Qrcode('quickScanReader');
+  quickScanner.start(
+    { facingMode: 'environment' },
+    { fps: 10, qrbox: 220 },
+    decodedText => {
+      if (handled) return;
+      const id = parseAssetIdFromScan(decodedText);
+      if (!id) { msg('QR Code ini bukan label alat AAMS. Coba arahkan ke label yang benar.'); return; }
+      if (!STATE.data.assets.some(a => a.asset_id === id)) { msg(`Alat ${id} tidak ditemukan atau sudah dinonaktifkan.`); return; }
+      handled = true;
+      goReport(id);
+    }
+  ).catch(err => {
+    quickScanner = null;
+    msg('Kamera tidak dapat diakses (' + (err && err.message ? err.message : err) + '). Izinkan akses kamera atau gunakan isi manual di bawah.');
+  });
+}
+
 function printQrLabel() {
   if (!document.getElementById('qrAssetSelect').value) {
     showToast('Pilih alat terlebih dahulu.', 'warning');
@@ -750,13 +831,18 @@ function printQrLabel() {
   window.print();
 }
 
-function handleScannedText(text) {
+function parseAssetIdFromScan(text) {
   let assetId = '';
   try {
     const u = new URL(text);
     if (u.origin === location.origin && u.searchParams.get('qr')) assetId = u.searchParams.get('qr');
   } catch (_) { /* bukan URL */ }
   if (!assetId && String(text).startsWith('AAMS|')) assetId = String(text).slice(5).trim();
+  return assetId;
+}
+
+function handleScannedText(text) {
+  const assetId = parseAssetIdFromScan(text);
   if (!assetId) {
     showToast('QR Code tidak dikenali oleh sistem AAMS.', 'warning');
     return;
@@ -899,6 +985,7 @@ function openModal(title, html) {
 
 function closeModal() {
   if (forcePasswordModalOpen) return;
+  stopQuickScanner();
   document.getElementById('appModal').classList.add('hidden');
   document.querySelector('#appModal .modal-dialog').classList.remove('modal-wide');
   document.getElementById('modalBody').innerHTML = '';
@@ -1098,10 +1185,11 @@ function openCalibrationModal() {
   form.elements.tanggal_berikutnya.addEventListener('input', e => { e.target.dataset.manual = '1'; });
 }
 
-function openMaintenanceModal() {
+function openMaintenanceModal(presetAssetId) {
   if (!can('createMaintenance')) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+  const presetId = typeof presetAssetId === 'string' ? presetAssetId : '';
   const body = `
-    ${selectField('Alat', 'asset_id', optionsHtml(assetChoices(), '', '-- Pilih Alat --'), true)}
+    ${selectField('Alat', 'asset_id', optionsHtml(assetChoices(), presetId, '-- Pilih Alat --'), true)}
     <div class="form-row">
       ${selectField('Jenis', 'jenis_maintenance', optionsHtml(['Corrective', 'Preventive'].map(k => ({ v: k, l: k })), 'Corrective'))}
       ${selectField('Status Perbaikan', 'status_perbaikan', optionsHtml(['Dalam perbaikan', 'Selesai diperbaiki'].map(k => ({ v: k, l: k })), 'Dalam perbaikan'))}
