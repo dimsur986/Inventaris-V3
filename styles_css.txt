@@ -151,8 +151,16 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 
 /* ---------- QR LABEL ---------- */
 .qr-label-preview { display: flex; align-items: center; gap: 16px; border: 2px dashed #CBD5E1; padding: 16px; border-radius: var(--radius); background: #fff; margin-top: 10px; }
-.qr-label-meta strong { display: block; font-size: 15px; color: var(--navy); }
-.qr-label-meta span { display: block; font-family: monospace; margin: 4px 0; }
+/* TAHAP 3: nama alat panjang WAJIB tidak terpotong -> bungkus kata, jangan satu baris/ellipsis. */
+.qr-label-meta strong { display: block; font-size: 15px; color: var(--navy); white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.qr-label-meta span { display: block; font-family: monospace; margin: 4px 0; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+/* Quiet zone putih di sekeliling QR (>= 4 modul) supaya tetap terbaca scanner di pencahayaan
+   ruang operasi, mengikuti correctLevel 'M' + width 132px yang dipakai generateSelectedAssetQR(). */
+#qrCanvas { background: #fff; padding: 15px; display: inline-block; line-height: 0; flex-shrink: 0; }
+#qrPreviewBox::before {
+  content: 'Instalasi Anestesi'; display: block; font-weight: 700; font-size: 11px;
+  letter-spacing: .5px; text-transform: uppercase; color: var(--navy); margin-bottom: 6px;
+}
 
 /* ---------- MODAL ---------- */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(8, 43, 77, .55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
@@ -270,8 +278,24 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
   .app-container { display: block; }
   .tab-panel { padding: 0; }
   .card, .kpi-card { box-shadow: none; break-inside: avoid; }
-  /* Cetak label QR: hanya label yang tampil */
+  /* Cetak label QR: hanya label yang tampil, tanpa overlay layar lain (modal, sidebar, dst). */
   body.print-qr * { visibility: hidden; }
   body.print-qr #qrPreviewBox, body.print-qr #qrPreviewBox * { visibility: visible; }
-  body.print-qr #qrPreviewBox { position: absolute; left: 0; top: 0; margin: 0; border: 2px solid #000; }
+  body.print-qr {
+    background: #fff;   /* mencegah sisa warna backdrop modal tercetak sebagai blok abu-abu */
+  }
+  body.print-qr #qrPreviewBox {
+    position: absolute; left: 0; top: 0; margin: 0;
+    width: 60mm; height: 40mm; box-sizing: border-box;
+    /* overflow:visible (BUKAN hidden) -> nama alat panjang tetap tercetak utuh, melebihi 40mm
+       nominal bila perlu, daripada terpotong. Border tipis 1px: utuh di dalam area cetak @page
+       (margin:0, lihat printQrLabel() di app.js), tidak terpotong tepi kertas/printer. */
+    overflow: visible; border: 1px solid #000; background: #fff;
+    padding: 2mm; display: flex; flex-direction: column; justify-content: center;
+  }
+  body.print-qr #qrPreviewBox::before { font-size: 8.5px; margin-bottom: 1.5mm; }
+  body.print-qr .qr-label-preview { border: none; padding: 0; margin: 0; gap: 2mm; }
+  body.print-qr .qr-label-meta strong { font-size: 10px; }
+  body.print-qr .qr-label-meta span { font-size: 8px; margin: 1mm 0; }
+  body.print-qr #qrCanvas { padding: 1.5mm; }
 }

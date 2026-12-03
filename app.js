@@ -226,7 +226,11 @@ function bindEvents() {
 
   document.getElementById('qrAssetSelect').addEventListener('change', generateSelectedAssetQR);
   document.getElementById('btnPrintQr').addEventListener('click', printQrLabel);
-  window.addEventListener('afterprint', () => document.body.classList.remove('print-qr'));
+  window.addEventListener('afterprint', () => {
+    document.body.classList.remove('print-qr');
+    const pageStyle = document.getElementById('qrPrintPageSize');
+    if (pageStyle) pageStyle.remove();
+  });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
   document.getElementById('btnStartScan').addEventListener('click', startQrScanner);
   document.getElementById('btnStopScan').addEventListener('click', stopQrScanner);
@@ -727,10 +731,16 @@ function generateSelectedAssetQR() {
   const scanUrl = `${window.location.origin}${window.location.pathname}?qr=${encodeURIComponent(asset.asset_id)}${tokenPart}`;
 
   if (typeof QRCode === 'undefined') { showToast('Library QR Code belum termuat. Periksa koneksi internet.', 'error'); return; }
-  new QRCode(container, { text: scanUrl, width: 120, height: 120 });
+  // correctLevel 'M' (bukan default 'H'): lebih sedikit modul untuk payload URL yang sama,
+  // sehingga label tetap terbaca scanner pada ukuran cetak kecil (6x4 cm).
+  new QRCode(container, { text: scanUrl, width: 132, height: 132, correctLevel: QRCode.CorrectLevel.M });
+  // TAHAP 3: isi label sesuai spesifikasi cetak — Nama Alat, Kode Aset (asset_id, BUKAN nomor
+  // inventaris), SN (strip bila kosong), Lokasi. "Instalasi Anestesi" ditambahkan lewat CSS
+  // (#qrPreviewBox::before) supaya tidak perlu elemen HTML baru.
   document.getElementById('qrLabelName').textContent = asset.nama_alat;
-  document.getElementById('qrLabelNumber').textContent = asset.nomor_inventaris;
-  document.getElementById('qrLabelLoc').textContent = `Lokasi: ${getLocationName(asset.location_id)} | SN: ${asset.nomor_seri || '-'}`;
+  document.getElementById('qrLabelNumber').textContent = `Kode Aset: ${asset.asset_id}`;
+  document.getElementById('qrLabelLoc').innerHTML =
+    `SN: ${esc(asset.nomor_seri || '-')}<br>Lokasi: ${esc(getLocationName(asset.location_id) || '-')}`;
 }
 
 function startQrScanner() {
@@ -842,11 +852,23 @@ function openQuickReport() {
   });
 }
 
+// TAHAP 3: ukuran label 6x4 cm. @page disuntik lewat <style> dinamis (bukan ditulis statis di
+// CSS) karena @page tidak bisa dibuat kondisional dengan selector class body.print-qr — dengan
+// cara ini laporan/cetak lain yang memakai ukuran kertas normal tidak ikut terpengaruh.
+// Didukung Chrome desktop & Chrome Android; pada sebagian printer label, ukuran kertas custom
+// masih perlu dipilih manual sekali di dialog cetak (lihat catatan uji).
 function printQrLabel() {
   if (!document.getElementById('qrAssetSelect').value) {
     showToast('Pilih alat terlebih dahulu.', 'warning');
     return;
   }
+  let pageStyle = document.getElementById('qrPrintPageSize');
+  if (!pageStyle) {
+    pageStyle = document.createElement('style');
+    pageStyle.id = 'qrPrintPageSize';
+    document.head.appendChild(pageStyle);
+  }
+  pageStyle.textContent = '@page { size: 60mm 40mm; margin: 0; }';
   document.body.classList.add('print-qr');
   window.print();
 }
