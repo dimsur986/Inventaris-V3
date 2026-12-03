@@ -17,6 +17,12 @@
  * REVISI (app.js?v=12)
  *  8. Landing QR publik tanpa login: identitas unit + dua tombol (Cek Kondisi, Lapor Kendala & Mutasi).
  *  9. Lapor: "Rusak" (catatan + foto/video) dan "Pindah Lokasi" -> action publik publicReport (Apps Script).
+ *
+ * REVISI (app.js?v=13)
+ * 10. Status "Perbaikan": opsi "Tunggu Respon" + kolom teks manual "Teknisi" di form Alat, form Maintenance,
+ *     dan Aksi Cepat (preset kendala). Nilai dikirim sebagai data.tunggu_respon ('Ya' | '') dan data.teknisi_manual.
+ * 11. Tampil di tabel Master Inventaris, tabel lokasi, tabel Maintenance, dan modal Detail Alat.
+ *     Landing QR publik TIDAK diubah.
  */
 
 const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzye27ka68PT4_qaB2iw2UQdM9eTkPRJyOOI7cAUjAq8yaxZojj2PxSoqnTiaol8xAj1A/exec';
@@ -611,7 +617,7 @@ function renderAssetsTable() {
       <td>${esc(a.merek)} ${esc(a.tipe_model)}<br><small>SN: ${esc(a.nomor_seri || '-')}</small></td>
       <td>${esc(getLocationName(a.location_id))}</td>
       <td><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${esc(a.kondisi)}</span></td>
-      <td><span class="badge badge-info">${esc(a.status_operasional)}</span></td>
+      <td><span class="badge badge-info">${esc(a.status_operasional)}</span>${repairBadgesHtml_(a)}</td>
       <td>
         <div class="action-group">
           <button class="btn btn-secondary btn-sm" onclick='openAssetDetailModal("${esc(a.asset_id)}")'>Detail</button>
@@ -755,7 +761,7 @@ function selectLocationCard(locId) {
   document.querySelectorAll('.loc-card').forEach(el => el.classList.toggle('selected', el.dataset.loc === locId));
   const items = STATE.data.assets.filter(a => a.location_id === locId);
   document.querySelector('#locationAssetsTable tbody').innerHTML = items.length
-    ? items.map(a => `<tr><td>${esc(a.nomor_inventaris)}</td><td>${esc(a.nama_alat)}</td><td>${esc(a.merek)} ${esc(a.tipe_model)}</td><td>${esc(a.kondisi)}</td><td>${esc(a.status_operasional)}</td></tr>`).join('')
+    ? items.map(a => `<tr><td>${esc(a.nomor_inventaris)}</td><td>${esc(a.nama_alat)}</td><td>${esc(a.merek)} ${esc(a.tipe_model)}</td><td>${esc(a.kondisi)}</td><td>${esc(a.status_operasional)}${repairBadgesHtml_(a)}</td></tr>`).join('')
     : '<tr><td colspan="5">Belum ada inventaris terdaftar di ruangan ini.</td></tr>';
 }
 
@@ -783,7 +789,9 @@ function renderMaintenanceTable() {
       <td>${esc(m.tanggal_laporan)}</td>
       <td>${esc(m.deskripsi_kerusakan)}</td>
       <td>${esc(m.tindakan_perbaikan || '-')}</td>
-      <td><span class="badge ${m.status_perbaikan === 'Selesai diperbaiki' ? 'badge-success' : 'badge-warn'}">${esc(m.status_perbaikan)}</span></td>
+      <td><span class="badge ${m.status_perbaikan === 'Selesai diperbaiki' ? 'badge-success' : 'badge-warn'}">${esc(m.status_perbaikan)}</span>${
+        m.status_perbaikan === 'Selesai diperbaiki' ? '' : (isTungguRespon_(m.tunggu_respon) ? ` <span class="badge badge-warn">${esc(TUNGGU_RESPON_LABEL)}</span>` : '')
+      }${String(m.teknisi_manual || '').trim() ? `<br><small>Teknisi: ${esc(m.teknisi_manual)}</small>` : ''}</td>
     </tr>
   `).join('');
 }
@@ -1778,6 +1786,7 @@ function openQuickActionForm_(assetId, hintAction) {
     </div>
     <div id="qaLocWrap" class="hidden">${selectField('Lokasi Baru', 'lokasi_tujuan_id', optionsHtml(locationChoices(), '', '-- Pilih Lokasi --'))}</div>
     <div id="qaMediaWrap" class="hidden"><div id="qaMediaSlot"></div></div>
+    ${repairFieldsHtml_('qaRepairWrap', null, false)}
     ${textareaField('Catatan Tambahan (opsional)', 'catatan')}
   `;
   openModal('Aksi Cepat', formShell('formQuick', body, 'Simpan'));
@@ -1801,12 +1810,16 @@ function openQuickActionForm_(assetId, hintAction) {
       document.getElementById('qaLocWrap').classList.toggle('hidden', !isMutasi);
       form.elements.lokasi_tujuan_id.required = isMutasi;
       document.getElementById('qaMediaWrap').classList.toggle('hidden', !isLapor);
+      toggleRepairBlock_('qaRepairWrap', isLapor);   // v13: kendala -> alat masuk perbaikan
       if (isLapor && !mediaCtl && window.AAMSMedia) mediaCtl = AAMSMedia.mount(document.getElementById('qaMediaSlot'));
     });
   });
 
   bindForm('formQuick', 'quickAction', async fd => {
     if (!fd.preset) return null;
+    const qaPreset = presets.find(p => p.key === fd.preset);
+    if (qaPreset && qaPreset.group === 'lapor') applyRepairFields_(fd, true);
+    else { delete fd.tunggu_respon; delete fd.teknisi_manual; }
     if (fd.preset !== 'pindah_lokasi') delete fd.lokasi_tujuan_id;
     if (mediaCtl) {
       if (mediaCtl.isBusy()) {
@@ -1885,6 +1898,47 @@ function escapeHtml(v) {
 const esc = escapeHtml;
 
 const KONDISI_LIST = ['Baik', 'Rusak Ringan', 'Rusak Berat'];
+
+// ------------------------------------------------------------------
+// v13: STATUS PERBAIKAN -> opsi "Tunggu Respon" + Teknisi (teks manual)
+// ------------------------------------------------------------------
+const TUNGGU_RESPON_LABEL = 'Tunggu Respon';
+
+// Cocok untuk 'Dalam Perbaikan' (status alat) maupun 'Dalam perbaikan' (status maintenance), bukan 'Selesai diperbaiki'.
+function isPerbaikanStatus_(s) { return /dalam\s+perbaikan/i.test(String(s || '')); }
+function isTungguRespon_(v) { return /^(ya|true|1|on)$/i.test(String(v === undefined || v === null ? '' : v).trim()); }
+
+// Blok input (checkbox + teks). show=false -> disembunyikan lewat class "hidden" (diatur toggleRepairBlock_).
+function repairFieldsHtml_(wrapId, vals, show) {
+  const v = vals || {};
+  return `<div id="${wrapId}" class="repair-block${show ? '' : ' hidden'}">
+    <label class="chk-row"><input type="checkbox" name="tunggu_respon" value="Ya"${isTungguRespon_(v.tunggu_respon) ? ' checked' : ''} />
+      <span><strong>${esc(TUNGGU_RESPON_LABEL)}</strong><small>Perbaikan menunggu respon (teknisi/vendor/unit terkait).</small></span></label>
+    <div class="form-group"><label>Teknisi</label>
+      <input type="text" name="teknisi_manual" maxlength="100" value="${esc(v.teknisi_manual || '')}" placeholder="Ketik nama teknisi (boleh dikosongkan)" />
+    </div>
+  </div>`;
+}
+
+function toggleRepairBlock_(wrapId, on) {
+  const el = document.getElementById(wrapId);
+  if (el) el.classList.toggle('hidden', !on);
+}
+
+// Isi fd dengan nilai bersih. active=false -> dikosongkan (dikirim '' supaya backend ikut membersihkan data lama).
+function applyRepairFields_(fd, active) {
+  fd.tunggu_respon = active && isTungguRespon_(fd.tunggu_respon) ? 'Ya' : '';
+  fd.teknisi_manual = active ? String(fd.teknisi_manual || '').trim() : '';
+  return fd;
+}
+
+// Badge + teknisi untuk sel status di tabel (hanya bila alat sedang dalam perbaikan).
+function repairBadgesHtml_(a) {
+  if (!a || !isPerbaikanStatus_(a.status_operasional)) return '';
+  const tunggu = isTungguRespon_(a.tunggu_respon) ? ` <span class="badge badge-warn">${esc(TUNGGU_RESPON_LABEL)}</span>` : '';
+  const tek = String(a.teknisi_manual || '').trim();
+  return tunggu + (tek ? `<br><small>Teknisi: ${esc(tek)}</small>` : '');
+}
 
 function todayIso() {
   const d = new Date();
@@ -2075,6 +2129,7 @@ function openAssetFormModal(assetId) {
       ${selectField('Kondisi', 'kondisi', optionsHtml(KONDISI_LIST.map(k => ({ v: k, l: k })), v('kondisi') || 'Baik'))}
       ${selectField('Status Operasional', 'status_operasional', optionsHtml(statusOpts.map(k => ({ v: k, l: k })), v('status_operasional') || 'Tersedia'))}
     </div>
+    ${repairFieldsHtml_('assetRepairWrap', a, !statusLocked && isPerbaikanStatus_(v('status_operasional')))}
     ${selectField('Kewajiban Kalibrasi', 'status_kewajiban_kalibrasi', optionsHtml(['Wajib', 'Tidak Wajib', 'Belum Ditetapkan'].map(k => ({ v: k, l: k })), v('status_kewajiban_kalibrasi') || 'Wajib'))}
     ${textareaField('Keterangan', 'keterangan', v('keterangan'))}
   `;
@@ -2083,11 +2138,17 @@ function openAssetFormModal(assetId) {
   if (statusLocked) {
     form.elements.status_operasional.disabled = true;   // status diatur lewat alur peminjaman
   }
+  // v13: "Tunggu Respon" + Teknisi hanya muncul saat status = Dalam Perbaikan.
+  form.elements.status_operasional.addEventListener('change', e => {
+    toggleRepairBlock_('assetRepairWrap', isPerbaikanStatus_(e.target.value));
+  });
   bindForm('formAsset', a ? 'updateAsset' : 'createAsset', fd => {
     if (a) {
       fd.asset_id = a.asset_id;
       if (statusLocked) delete fd.status_operasional;
     }
+    if (statusLocked) { delete fd.tunggu_respon; delete fd.teknisi_manual; }
+    else applyRepairFields_(fd, isPerbaikanStatus_(fd.status_operasional));
     return { data: fd };
   });
 }
@@ -2101,7 +2162,12 @@ function openAssetDetailModal(assetId) {
     ['ID Alat', a.asset_id], ['No. Inventaris', a.nomor_inventaris], ['Nama Alat', a.nama_alat],
     ['Kategori', getCategoryName(a.category_id)], ['Merek / Tipe', `${a.merek || ''} ${a.tipe_model || ''}`.trim() || '-'],
     ['Nomor Seri', a.nomor_seri || '-'], ['Lokasi', getLocationName(a.location_id)],
-    ['Kondisi', a.kondisi], ['Status', a.status_operasional], ['Kewajiban Kalibrasi', a.status_kewajiban_kalibrasi || '-'],
+    ['Kondisi', a.kondisi], ['Status', a.status_operasional],
+    ...(isPerbaikanStatus_(a.status_operasional) ? [
+      ['Tunggu Respon', isTungguRespon_(a.tunggu_respon) ? 'Ya — menunggu respon' : 'Tidak'],
+      ['Teknisi', String(a.teknisi_manual || '').trim() || '-']
+    ] : []),
+    ['Kewajiban Kalibrasi', a.status_kewajiban_kalibrasi || '-'],
     ['Vendor', a.vendor || '-'], ['Tahun Pengadaan', a.tahun_pengadaan ? Math.round(Number(a.tahun_pengadaan)) : '-'],
     ['Spesifikasi', a.spesifikasi || '-'],
     ['Kalibrasi Terakhir', cal ? `${cal.tanggal_kalibrasi} → berikutnya ${cal.tanggal_berikutnya} (${cal.status_kalibrasi})` : '-'],
@@ -2179,6 +2245,7 @@ function openMaintenanceModal(presetAssetId) {
     </div>
     ${textareaField('Deskripsi Kerusakan / Pekerjaan', 'deskripsi_kerusakan')}
     ${selectField('Teknisi', 'teknisi_id', optionsHtml(userChoices(), '', '-- Belum ditentukan --'))}
+    ${repairFieldsHtml_('mntRepairWrap', null, true)}
     ${textareaField('Tindakan Perbaikan', 'tindakan_perbaikan')}
     ${field('Tanggal Selesai', 'tanggal_selesai', { type: 'date' })}
     <div class="form-row">
@@ -2191,7 +2258,13 @@ function openMaintenanceModal(presetAssetId) {
   openModal('Laporan / Jadwal Maintenance', formShell('formMnt', body));
   // Input foto/video (media-client.js): validasi video maks. 10 detik + kompres otomatis.
   const mediaCtl = window.AAMSMedia ? AAMSMedia.mount(document.getElementById('mntMediaSlot')) : null;
+  // v13: "Tunggu Respon" + Teknisi (manual) hanya saat Status Perbaikan = "Dalam perbaikan".
+  const mntForm = document.getElementById('formMnt');
+  mntForm.elements.status_perbaikan.addEventListener('change', e => {
+    toggleRepairBlock_('mntRepairWrap', isPerbaikanStatus_(e.target.value));
+  });
   bindForm('formMnt', 'createMaintenance', async fd => {
+    applyRepairFields_(fd, isPerbaikanStatus_(fd.status_perbaikan));
     if (mediaCtl) {
       if (mediaCtl.isBusy()) {
         const box = document.querySelector('#formMnt .form-error');
