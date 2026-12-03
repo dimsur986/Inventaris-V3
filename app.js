@@ -1,6 +1,7 @@
 /**
  * ANESTHESIA ASSET MANAGEMENT SYSTEM (AAMS) - RSUA
  * Frontend Controller (Synced with Backend v3)
+ * Tahap 1: kartu ringkas QR publik, login cepat, returnTo (deep link aset + aksi)
  */
 
 const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbw3KLrsbEb4UA4od6XHfR5NDp6fJ9HPMg9illHWx-QGjudimf00FPKk0SuaH8bbOtOMeg/exec';
@@ -144,11 +145,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const qrToken = urlParams.get('t') || '';
 
   if (qrAssetId) {
+    // Halaman hasil scan QR = kartu ringkas publik. Layar login HARUS disembunyikan di sini:
+    // sebelumnya #loginScreen tampil secara default dan tidak pernah disembunyikan pada alur ?qr=,
+    // sehingga pengguna yang scan QR tertahan di halaman login.
+    document.getElementById('loginScreen').classList.add('hidden');
     renderPublicQrPage(qrAssetId, qrToken);
     return;
   }
 
-  bindEvents();
+  clearReturnTo_();   // returnTo hanya berlaku di halaman hasil scan
+  ensureEventsBound_();
 
   if (STATE.token && STATE.user) {
     showAppShell();
@@ -161,6 +167,14 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('loginScreen').classList.remove('hidden');
   }
 });
+
+// bindEvents() hanya boleh berjalan sekali, baik dari alur normal maupun dari kartu QR publik (setelah login cepat).
+let eventsBound = false;
+function ensureEventsBound_() {
+  if (eventsBound) return;
+  eventsBound = true;
+  bindEvents();
+}
 
 function bindEvents() {
   document.getElementById('loginForm').addEventListener('submit', handleLogin);
@@ -262,6 +276,16 @@ async function apiCall(action, payload = {}) {
   }
 }
 
+// Simpan hasil login ke STATE + localStorage (dipakai login biasa dan login cepat).
+function storeSession_(res) {
+  STATE.token = res.token;
+  STATE.user = res.user;
+  STATE.mustChangePassword = Boolean(res.must_change_password);
+  localStorage.setItem('aams_token', res.token);
+  localStorage.setItem('aams_user', JSON.stringify(res.user));
+  localStorage.setItem('aams_must_change_pw', STATE.mustChangePassword ? '1' : '0');
+}
+
 async function handleLogin(e) {
   e.preventDefault();
   const username = document.getElementById('loginUsername').value.trim();
@@ -276,12 +300,7 @@ async function handleLogin(e) {
       errBox.classList.remove('hidden');
       return;
     }
-    STATE.token = res.token;
-    STATE.user = res.user;
-    STATE.mustChangePassword = Boolean(res.must_change_password);
-    localStorage.setItem('aams_token', res.token);
-    localStorage.setItem('aams_user', JSON.stringify(res.user));
-    localStorage.setItem('aams_must_change_pw', STATE.mustChangePassword ? '1' : '0');
+    storeSession_(res);
 
     showAppShell();
 
@@ -289,7 +308,7 @@ async function handleLogin(e) {
       openChangePasswordModal(true, password);
       showToast('Anda wajib mengganti password terlebih dahulu.', 'warning', 5000);
     } else {
-      loadAllData();
+      loadAllData().then(ok => { if (ok) resumeReturnTo_(); });
     }
   } catch (err) {
     errBox.textContent = 'Tidak dapat terhubung ke server Apps Script. Periksa URL Web App.';
@@ -361,7 +380,7 @@ function openChangePasswordModal(forced = false, prefetchedOldPassword = '') {
       if (closeBtn) closeBtn.classList.remove('hidden');
       closeModal();
       showToast(res.message || 'Password berhasil diganti.', 'success');
-      loadAllData();
+      loadAllData().then(ok => { if (ok) resumeReturnTo_(); });
     } catch (err) {
       fail('Tidak dapat terhubung ke server.');
     }
@@ -388,7 +407,7 @@ function showAppShell() {
 async function loadAllData(evt) {
   if (STATE.mustChangePassword) {
     openChangePasswordModal(true);
-    return;
+    return false;
   }
   const btn = document.getElementById('btnRefreshData');
   setLoading(btn, true, 'Memuat...');
@@ -397,15 +416,15 @@ async function loadAllData(evt) {
     res = await apiCall('getInitialData');
   } catch (err) {
     showToast('Gagal memuat data. Periksa koneksi internet Anda.', 'error');
-    return;
+    return false;
   } finally {
     setLoading(btn, false);
   }
   if (!res.success) {
-    if (res.must_change_password) return;
+    if (res.must_change_password) return false;
     showToast(res.message, 'error');
     if (String(res.message).includes('Sesi')) handleLogout();
-    return;
+    return false;
   }
   STATE.data = res.data;
   if (res.data.me) {          // sinkronkan profil & role terbaru dari server
@@ -426,6 +445,7 @@ async function loadAllData(evt) {
   renderUsersTable();
   renderLocationsAdminTable();
   if (evt && evt.type === 'click') showToast('Data berhasil diperbarui.', 'success', 2500);
+  return true;
 }
 
 // ==========================================
@@ -854,43 +874,335 @@ function handleScannedText(text) {
   }
 }
 
+// ------------------------------------------------------------------
+// KARTU RINGKAS PUBLIK (tanpa login) + LOGIN CEPAT + RETURN-TO
+// ------------------------------------------------------------------
+
+const RETURN_TO_KEY = 'aams_return_to';
+const RETURN_TO_TTL_MS = 10 * 60 * 1000;                              // returnTo kedaluwarsa 10 menit
+const QR_ACTIONS = { cek: 'Cek Kondisi', lapor: 'Lapor Kendala / Mutasi' };   // WHITELIST aksi yang boleh di-deep link
+const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,50}$/;                          // WHITELIST bentuk kode aset
+const BULAN_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+let publicQrCtx = null;        // { assetId, token } untuk kartu yang sedang tampil
+let quickLoginBound = false;
+
+function isValidReturnTo_(rt) {
+  return Boolean(rt) && typeof rt === 'object' &&
+    typeof rt.asset_id === 'string' && ASSET_ID_RE.test(rt.asset_id) &&
+    typeof rt.action === 'string' && Object.prototype.hasOwnProperty.call(QR_ACTIONS, rt.action);
+}
+
+// returnTo disimpan di sessionStorage (bukan di URL) dan HANYA berisi {asset_id, action, ts}.
+function saveReturnTo_(assetId, action) {
+  const rt = { asset_id: assetId, action: action, ts: Date.now() };
+  if (!isValidReturnTo_(rt)) return false;
+  try { sessionStorage.setItem(RETURN_TO_KEY, JSON.stringify(rt)); } catch (_) { /* penyimpanan dinonaktifkan */ }
+  return true;
+}
+
+function readReturnTo_() {
+  try {
+    const rt = JSON.parse(sessionStorage.getItem(RETURN_TO_KEY) || 'null');
+    if (!isValidReturnTo_(rt) || !(Date.now() - Number(rt.ts) < RETURN_TO_TTL_MS)) {
+      clearReturnTo_();
+      return null;
+    }
+    return rt;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearReturnTo_() {
+  try { sessionStorage.removeItem(RETURN_TO_KEY); } catch (_) { /* abaikan */ }
+}
+
+function fmtDateId_(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return '';
+  return `${Number(m[3])} ${BULAN_ID[Number(m[2]) - 1]} ${m[1]}`;
+}
+
+function fmtStampId_(stamp) {
+  const m = String(stamp || '').match(/^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?/);
+  if (!m) return '';
+  const d = fmtDateId_(m[1]);
+  return d ? d + (m[2] ? ', ' + m[2] + ' WIB' : '') : '';
+}
+
+// Selisih hari dari hari ini (negatif = sudah lewat).
+function daysUntilIso_(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target - today) / 86400000);
+}
+
+function calibrationCellHtml_(iso) {
+  const label = fmtDateId_(iso);
+  if (!label) return '-<small>Belum ada data kalibrasi</small>';
+  const days = daysUntilIso_(iso);
+  if (days === null) return esc(label);
+  if (days < 0) return `${esc(label)}<small><span class="badge badge-danger">Lewat ${Math.abs(days)} hari</span></small>`;
+  if (days <= 30) return `${esc(label)}<small><span class="badge badge-warn">${days === 0 ? 'Jatuh tempo hari ini' : days + ' hari lagi'}</span></small>`;
+  return esc(label);
+}
+
+function lastCheckCellHtml_(a) {
+  const label = fmtStampId_(a.terakhir_dicek);
+  if (!label) return '-<small>Belum ada catatan pengecekan</small>';
+  return esc(label) + (a.terakhir_dicek_sumber === 'aktivitas' ? '<small>Dari aktivitas terakhir yang tercatat</small>' : '');
+}
+
+function hasSession_() {
+  return Boolean(STATE.token && STATE.user);
+}
+
+function updatePublicSessionLine_() {
+  const el = document.getElementById('pqSession');
+  if (!el) return;
+  if (hasSession_()) {
+    el.innerHTML = `Masuk sebagai <strong>${esc(STATE.user.nama_lengkap || STATE.user.username || '-')}</strong> · <button type="button" class="pq-link" id="pqLogout">Keluar</button>`;
+    document.getElementById('pqLogout').addEventListener('click', () => {
+      clearReturnTo_();
+      handleLogout();
+    });
+  } else {
+    el.textContent = 'Kartu ini bisa dilihat tanpa login. Masuk hanya diperlukan untuk mengecek atau melapor.';
+  }
+}
+
 async function renderPublicQrPage(assetId, publicToken) {
   const screen = document.getElementById('publicQrScreen');
   const box = document.getElementById('publicQrContent');
+  document.getElementById('loginScreen').classList.add('hidden');
   screen.classList.remove('hidden');
+  bindQuickLogin_();
   box.innerHTML = '<p>Memuat identitas alat medis...</p>';
+
+  const logo = `<img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" class="public-qr-logo" width="137" height="48" onerror="this.style.display='none'" />`;
+
+  if (!ASSET_ID_RE.test(String(assetId || ''))) {
+    box.innerHTML = `${logo}<h3>Data Tidak Ditemukan</h3><p>Kode QR tidak valid.</p>`;
+    return;
+  }
 
   try {
     const res = await apiCall('getPublicAssetByQR', { asset_id: assetId, public_token: publicToken || '' });
     if (!res.success) {
-      box.innerHTML = `<h3>Data Tidak Ditemukan</h3><p>${esc(res.message)}</p>`;
+      box.innerHTML = `${logo}<h3>Data Tidak Ditemukan</h3><p>${esc(res.message)}</p>`;
       return;
     }
     const a = res.asset;
-    const cal = a.latest_calibration;
-    const mnt = a.latest_maintenance;
+    publicQrCtx = { assetId: a.asset_id, token: publicToken || '' };
+    // returnTo hanya valid bila cocok dengan aset di URL (a.asset_id berasal dari server, bukan dari URL bebas).
+    if (!ASSET_ID_RE.test(String(a.asset_id || ''))) { box.innerHTML = `${logo}<h3>Data Tidak Ditemukan</h3>`; return; }
+
     box.innerHTML = `
-      <img src="logo-rsua.png?v=3" alt="UNAIR Rumah Sakit" class="public-qr-logo" width="137" height="48" onerror="this.style.display='none'" />
-      <div class="brand-badge">AAMS RSUA • IDENTITAS ALAT MEDIS</div>
-      <h2 style="color:var(--navy); margin-bottom:4px;">${esc(a.nama_alat)}</h2>
-      <p style="font-family:monospace; color:var(--text-muted); margin-bottom:16px;">${esc(a.nomor_inventaris)} (${esc(a.asset_id)})</p>
-      <div class="table-responsive">
-      <table class="data-table">
-        <tr><th>Kategori</th><td>${esc(a.kategori)}</td></tr>
-        <tr><th>Merek / Tipe</th><td>${esc(a.merek)} ${esc(a.tipe_model)}</td></tr>
-        <tr><th>Nomor Seri</th><td>${esc(a.nomor_seri || '-')}</td></tr>
-        <tr><th>Lokasi Terdaftar</th><td><strong>${esc(a.lokasi)}</strong></td></tr>
-        <tr><th>Kondisi</th><td><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${esc(a.kondisi)}</span></td></tr>
-        <tr><th>Status Operasional</th><td><span class="badge badge-info">${esc(a.status_operasional)}</span></td></tr>
-        <tr><th>Kewajiban Kalibrasi</th><td>${esc(a.status_kewajiban_kalibrasi || '-')}</td></tr>
-        <tr><th>Kalibrasi Terakhir</th><td>${cal ? `${esc(cal.tanggal_kalibrasi)} (${esc(cal.hasil_kalibrasi)})<br><small>Berikutnya: ${esc(cal.tanggal_berikutnya)}</small>` : '-'}</td></tr>
-        <tr><th>Maintenance Terakhir</th><td>${mnt ? `${esc(mnt.jenis_maintenance)} — ${esc(mnt.tanggal_laporan)}<br><small>${esc(mnt.status_perbaikan)}</small>` : '-'}</td></tr>
-        <tr><th>Riwayat Mutasi</th><td>${esc(a.transfer_count)} kali</td></tr>
-      </table>
+      ${logo}
+      <div class="brand-badge">AAMS RSUA • KARTU RINGKAS ALAT</div>
+      <h2 class="pq-name">${esc(a.nama_alat)}</h2>
+      <div class="pq-list">
+        <div class="pq-row"><span class="pq-label">Kode Aset</span><span class="pq-value" style="font-family:monospace">${esc(a.nomor_inventaris)}<small>${esc(a.asset_id)}</small></span></div>
+        <div class="pq-row"><span class="pq-label">Serial Number</span><span class="pq-value">${esc(a.nomor_seri || '-')}</span></div>
+        <div class="pq-row"><span class="pq-label">Lokasi Saat Ini</span><span class="pq-value">${esc(a.lokasi || '-')}</span></div>
+        <div class="pq-row"><span class="pq-label">Status Kondisi</span><span class="pq-value"><span class="badge ${a.kondisi === 'Baik' ? 'badge-success' : 'badge-danger'}">${esc(a.kondisi || '-')}</span><small>${esc(a.status_operasional || '')}</small></span></div>
+        <div class="pq-row"><span class="pq-label">Kalibrasi Berikutnya</span><span class="pq-value">${calibrationCellHtml_(a.tanggal_kalibrasi_berikutnya)}</span></div>
+        <div class="pq-row"><span class="pq-label">Pengecekan Terakhir</span><span class="pq-value">${lastCheckCellHtml_(a)}</span></div>
       </div>
+      <div class="pq-actions">
+        <button type="button" class="pq-btn pq-btn-primary" data-qr-action="cek">${esc(QR_ACTIONS.cek)}</button>
+        <button type="button" class="pq-btn pq-btn-warn" data-qr-action="lapor">${esc(QR_ACTIONS.lapor)}</button>
+      </div>
+      <p class="pq-session" id="pqSession"></p>
     `;
+    box.querySelectorAll('[data-qr-action]').forEach(btn => {
+      btn.addEventListener('click', () => handlePublicAction_(btn.getAttribute('data-qr-action')));
+    });
+    updatePublicSessionLine_();
+
+    // Sesi habis saat membuka form (returnTo masih ada) -> langsung tawarkan login ulang.
+    const rt = readReturnTo_();
+    if (rt && rt.asset_id === a.asset_id && !hasSession_()) {
+      openQuickLogin_(rt.action, 'Sesi Anda sudah berakhir. Silakan masuk kembali untuk melanjutkan.');
+    }
   } catch (err) {
-    box.innerHTML = '<h3>Gagal Memuat</h3><p>Tidak dapat terhubung ke server. Periksa koneksi internet Anda.</p>';
+    box.innerHTML = `${logo}<h3>Gagal Memuat</h3><p>Tidak dapat terhubung ke server. Periksa koneksi internet Anda.</p>
+      <div class="pq-actions"><button type="button" class="pq-btn pq-btn-secondary" id="pqRetry">Coba Lagi</button></div>`;
+    document.getElementById('pqRetry').addEventListener('click', () => renderPublicQrPage(assetId, publicToken));
+  }
+}
+
+function handlePublicAction_(action) {
+  if (!publicQrCtx || !Object.prototype.hasOwnProperty.call(QR_ACTIONS, action)) return;
+  if (!saveReturnTo_(publicQrCtx.assetId, action)) {
+    showToast('Kode alat tidak valid.', 'error');
+    return;
+  }
+  if (hasSession_()) enterAppFromPublic_('');
+  else openQuickLogin_(action);
+}
+
+// Dari kartu publik masuk ke aplikasi, lalu buka aset + aksi yang dipilih (bukan dashboard).
+async function enterAppFromPublic_(prefetchedPassword) {
+  ensureEventsBound_();
+  document.getElementById('publicQrScreen').classList.add('hidden');
+  closeQuickLogin_(false);
+  showAppShell();
+  if (STATE.mustChangePassword) {
+    openChangePasswordModal(true, prefetchedPassword || '');
+    showToast('Anda wajib mengganti password terlebih dahulu.', 'warning', 5000);
+    return;   // returnTo dilanjutkan setelah password diganti
+  }
+  const ok = await loadAllData();
+  if (ok) resumeReturnTo_();
+}
+
+function resumeReturnTo_() {
+  const rt = readReturnTo_();
+  if (!rt) return;
+  // Hanya dilanjutkan bila halaman ini memang hasil scan aset yang sama.
+  if (new URLSearchParams(window.location.search).get('qr') !== rt.asset_id) return;
+  clearReturnTo_();
+  if (!STATE.data.assets.some(a => a.asset_id === rt.asset_id)) {
+    showToast(`Alat ${rt.asset_id} tidak ditemukan atau sudah dinonaktifkan.`, 'warning');
+    return;
+  }
+  openQuickAction_(rt.asset_id, rt.action);
+}
+
+// Pintu masuk tunggal aksi dari scan (returnTo Tahap 1). TAHAP 2: form aksi cepat 1-2 ketukan,
+// aset sudah terkunci dari assetId (tidak bisa diganti pengguna di form).
+function openQuickAction_(assetId, action) {
+  openQuickActionForm_(assetId, action);
+}
+
+// ------------------------------------------------------------------
+// TAHAP 2: FORM AKSI CEPAT (preset tombol besar, 1-2 ketukan)
+// ------------------------------------------------------------------
+
+// group 'cek' -> tombol "Cek Kondisi" di kartu publik; 'lapor'/'mutasi' -> tombol "Lapor Kendala / Mutasi".
+const QUICK_PRESETS_UI = [
+  { key: 'baik',               label: 'Kondisi Baik / Siap Pakai', group: 'cek',    cls: 'qa-btn-good' },
+  { key: 'baterai_lemah',      label: 'Baterai Lemah',             group: 'lapor',  cls: 'qa-btn-warn' },
+  { key: 'kebocoran_sirkuit',  label: 'Kebocoran Sirkuit',         group: 'lapor',  cls: 'qa-btn-warn' },
+  { key: 'perlu_kalibrasi',    label: 'Perlu Kalibrasi',           group: 'lapor',  cls: 'qa-btn-warn' },
+  { key: 'pindah_lokasi',      label: 'Pindah Lokasi',             group: 'mutasi', cls: 'qa-btn-info' }
+];
+
+function openQuickActionForm_(assetId, hintAction) {
+  const asset = STATE.data.assets.find(a => a.asset_id === assetId);
+  if (!asset) return showToast(`Alat ${assetId} tidak ditemukan atau sudah dinonaktifkan.`, 'warning');
+
+  // 'cek' -> hanya preset Kondisi Baik; 'lapor' -> preset bermasalah + Pindah Lokasi; selain itu semua.
+  const wanted = hintAction === 'cek' ? ['cek'] : hintAction === 'lapor' ? ['lapor', 'mutasi'] : ['cek', 'lapor', 'mutasi'];
+  const presets = QUICK_PRESETS_UI.filter(p => wanted.includes(p.group) && can(p.group === 'mutasi' ? 'createTransfer' : 'createMaintenance'));
+  if (!presets.length) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
+
+  const body = `
+    <p class="text-muted" style="margin-bottom:12px;">${esc(asset.nomor_inventaris)} — <strong>${esc(asset.nama_alat)}</strong></p>
+    <input type="hidden" name="asset_id" value="${esc(assetId)}" />
+    <input type="hidden" name="preset" id="qaPreset" required />
+    <div class="qa-preset-grid">
+      ${presets.map(p => `<button type="button" class="qa-preset-btn ${esc(p.cls)}" data-preset="${esc(p.key)}">${esc(p.label)}</button>`).join('')}
+    </div>
+    <div id="qaLocWrap" class="hidden">${selectField('Lokasi Baru', 'lokasi_tujuan_id', optionsHtml(locationChoices(), '', '-- Pilih Lokasi --'))}</div>
+    <div id="qaMediaWrap" class="hidden"><div id="qaMediaSlot"></div></div>
+    ${textareaField('Catatan Tambahan (opsional)', 'catatan')}
+  `;
+  openModal('Aksi Cepat', formShell('formQuick', body, 'Simpan'));
+
+  const form = document.getElementById('formQuick');
+  const submitBtn = form.querySelector('button[type="submit"]');
+  submitBtn.disabled = true;   // aktif setelah preset dipilih
+  let mediaCtl = null;
+
+  form.querySelectorAll('.qa-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      form.querySelectorAll('.qa-preset-btn').forEach(b => b.classList.remove('qa-preset-active'));
+      btn.classList.add('qa-preset-active');
+      const key = btn.getAttribute('data-preset');
+      document.getElementById('qaPreset').value = key;
+      submitBtn.disabled = false;
+
+      const preset = presets.find(p => p.key === key);
+      const isMutasi = preset.group === 'mutasi';
+      const isLapor = preset.group === 'lapor';
+      document.getElementById('qaLocWrap').classList.toggle('hidden', !isMutasi);
+      form.elements.lokasi_tujuan_id.required = isMutasi;
+      document.getElementById('qaMediaWrap').classList.toggle('hidden', !isLapor);
+      if (isLapor && !mediaCtl && window.AAMSMedia) mediaCtl = AAMSMedia.mount(document.getElementById('qaMediaSlot'));
+    });
+  });
+
+  bindForm('formQuick', 'quickAction', async fd => {
+    if (!fd.preset) return null;
+    if (fd.preset !== 'pindah_lokasi') delete fd.lokasi_tujuan_id;
+    if (mediaCtl) {
+      if (mediaCtl.isBusy()) {
+        const box = document.querySelector('#formQuick .form-error');
+        box.textContent = 'Media masih diproses/dikompres. Tunggu hingga selesai.';
+        box.classList.remove('hidden');
+        return null;
+      }
+      const media = await mediaCtl.getPayload();
+      if (media) fd.media = media;
+    }
+    return { data: fd };
+  });
+}
+
+// ---------- Modal login cepat ----------
+
+function bindQuickLogin_() {
+  if (quickLoginBound) return;
+  quickLoginBound = true;
+  document.getElementById('quickLoginForm').addEventListener('submit', handleQuickLogin_);
+  document.getElementById('btnQuickLoginCancel').addEventListener('click', () => closeQuickLogin_(true));
+  document.getElementById('quickLoginModal').addEventListener('click', e => {
+    if (e.target.id === 'quickLoginModal') closeQuickLogin_(true);
+  });
+}
+
+function openQuickLogin_(action, note) {
+  bindQuickLogin_();
+  const label = QR_ACTIONS[action] || '';
+  document.getElementById('qlContext').textContent = note ||
+    (label ? `Anda memilih "${label}". Masuk dulu, lalu form langsung terbuka untuk alat ini.` : 'Masuk untuk melanjutkan.');
+  document.getElementById('qlError').classList.add('hidden');
+  document.getElementById('quickLoginModal').classList.remove('hidden');
+  setTimeout(() => { const u = document.getElementById('qlUsername'); if (u) u.focus(); }, 60);
+}
+
+function closeQuickLogin_(cancelled) {
+  const modal = document.getElementById('quickLoginModal');
+  if (modal) modal.classList.add('hidden');
+  const pw = document.getElementById('qlPassword');
+  if (pw) pw.value = '';
+  if (cancelled) clearReturnTo_();
+}
+
+async function handleQuickLogin_(e) {
+  e.preventDefault();
+  const username = document.getElementById('qlUsername').value.trim();
+  const password = document.getElementById('qlPassword').value;
+  const errBox = document.getElementById('qlError');
+  errBox.classList.add('hidden');
+  try {
+    const res = await apiCall('login', { username, password });
+    if (!res.success) {
+      errBox.textContent = res.message || 'Login gagal.';
+      errBox.classList.remove('hidden');
+      return;
+    }
+    storeSession_(res);
+    await enterAppFromPublic_(password);
+  } catch (err) {
+    errBox.textContent = 'Tidak dapat terhubung ke server. Periksa koneksi internet Anda.';
+    errBox.classList.remove('hidden');
   }
 }
 

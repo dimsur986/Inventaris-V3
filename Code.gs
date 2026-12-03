@@ -1,6 +1,6 @@
 /**
  * ANESTHESIA ASSET MANAGEMENT SYSTEM (AAMS) - RSUA
- * Backend API (Google Apps Script) - REVISI v3
+ * Backend API (Google Apps Script) - REVISI v3 + notifikasi WhatsApp (lihat WhatsApp.gs)
  *
  * Dipasang berdampingan dengan backend-users.gs (satu proyek Apps Script).
  *
@@ -70,7 +70,23 @@ const ACTION_PERMISSIONS = {
   createMaintenance: ['can_maintenance', 'can_create'],
   createCalibration: ['can_calibrate', 'can_create'],
   createUsageLog:    ['can_create'],
-  saveRequirement:   ['can_manage_requirements', 'can_create']
+  saveRequirement:   ['can_manage_requirements', 'can_create'],
+
+  // TAHAP 2: aksi cepat dari kartu QR publik (lihat QUICK_PRESETS). Izin disamakan dengan aksi
+  // penuh yang dicerminkannya (bukan izin baru) supaya kolom ROLES yang sudah ada tetap berlaku.
+  quickActionCek:    ['can_maintenance', 'can_create'],   // preset 'baik' (Kondisi Baik/Siap Pakai)
+  quickActionLapor:  ['can_maintenance', 'can_create'],   // preset bermasalah (lewat createMaintenance)
+  quickActionMutasi: ['can_transfer', 'can_create']       // preset 'pindah_lokasi' (lewat createTransfer)
+};
+
+// TAHAP 2: preset tombol besar di form aksi cepat (hasil scan QR). key = nilai yang dikirim
+// frontend sebagai data.preset. kind menentukan jalur backend yang dipakai (lihat quickAction()).
+const QUICK_PRESETS = {
+  baik:              { kind: 'cek',    label: 'Kondisi Baik / Siap Pakai' },
+  baterai_lemah:     { kind: 'lapor',  label: 'Baterai Lemah' },
+  kebocoran_sirkuit: { kind: 'lapor',  label: 'Kebocoran Sirkuit' },
+  perlu_kalibrasi:   { kind: 'lapor',  label: 'Perlu Kalibrasi' },
+  pindah_lokasi:     { kind: 'mutasi', label: 'Pindah Lokasi' }
 };
 
 // Daftar nilai yang sah. null = tidak divalidasi. ISI sesuai dropdown frontend bila ingin ketat,
@@ -88,9 +104,12 @@ const LOAN_COL = {
   KONDISI_KEMBALI: 10, PETUGAS_PINJAM: 11, PETUGAS_TERIMA: 12, STATUS: 13
 };
 
-// Field yang boleh tampil di halaman QR publik (tanpa login).
-const PUBLIC_CAL_FIELDS = ['tanggal_kalibrasi', 'tanggal_berikutnya', 'hasil_kalibrasi'];
-const PUBLIC_MNT_FIELDS = ['jenis_maintenance', 'tanggal_laporan', 'status_perbaikan', 'tanggal_selesai'];
+// Kartu QR publik (tanpa login) HANYA mengirim field berikut (lihat getPublicAssetByQR):
+//   asset_id, nomor_inventaris, nama_alat, nomor_seri, lokasi, kondisi, status_operasional,
+//   tanggal_kalibrasi_berikutnya, terakhir_dicek, terakhir_dicek_sumber
+// DILARANG ditambahkan: harga, vendor, penanggung jawab, URL internal, public_token, data user/role.
+// Kolom ASSETS opsional untuk "waktu pengecekan terakhir" (diisi oleh aksi cepat di Tahap 2).
+const LAST_CHECK_COL = 'terakhir_dicek';
 
 function doGet(e) {
   return handleRequest(e, 'GET');
@@ -154,6 +173,8 @@ function handleRequest(e, method) {
       // Baca: tanpa lock
       case 'getInitialData':
         return jsonResponse(getInitialData(session));
+      case 'getExportData':
+        return jsonResponse(getExportData(d));
 
       // Tulis: dikunci
       case 'createAsset':
@@ -174,9 +195,32 @@ function handleRequest(e, method) {
       case 'returnLoan':
         requirePermission_(session, action);
         return jsonResponse(withLock_(() => returnLoan(d, u)));
-      case 'createMaintenance':
+      case 'createMaintenance': {
         requirePermission_(session, action);
-        return jsonResponse(withLock_(() => createMaintenance(d, u)));
+        // Simpan ke Sheets (dengan lock). WhatsApp dikirim SETELAH lock dilepas dan tidak
+        // membatalkan data yang sudah tersimpan bila gagal (lihat WhatsApp.gs).
+        const saved = withLock_(() => createMaintenance(d, u));
+        return jsonResponse(finalizeMaintenanceResponse_(saved, u));
+      }
+      // TAHAP 2: aksi cepat dari kartu QR publik ('baik' | 'baterai_lemah' | 'kebocoran_sirkuit' |
+      // 'perlu_kalibrasi' | 'pindah_lokasi' di d.preset). Permission tergantung jenis preset, jadi
+      // dicek di sini (bukan lewat satu requirePermission_(session, action) seperti aksi lain).
+      case 'quickAction': {
+        const preset = QUICK_PRESETS[str_(d.preset, 'Preset', 50, true)];
+        if (!preset) fail_('Preset aksi cepat tidak dikenali.');
+        const permAction = preset.kind === 'mutasi' ? 'quickActionMutasi'
+          : (preset.kind === 'cek' ? 'quickActionCek' : 'quickActionLapor');
+        requirePermission_(session, permAction);
+        if (preset.kind === 'lapor') {
+          // Sama seperti createMaintenance: simpan dalam lock, kirim WhatsApp SETELAH lock dilepas.
+          const saved = withLock_(() => quickActionLapor_(d, preset, u));
+          return jsonResponse(finalizeMaintenanceResponse_(saved, u));
+        }
+        if (preset.kind === 'mutasi') {
+          return jsonResponse(withLock_(() => quickActionMutasi_(d, u)));
+        }
+        return jsonResponse(withLock_(() => quickActionCek_(d, u)));
+      }
       case 'createCalibration':
         requirePermission_(session, action);
         return jsonResponse(withLock_(() => createCalibration(d, u)));
@@ -197,6 +241,20 @@ function handleRequest(e, method) {
       case 'reactivateUser':
         requireUserAdmin_(session);
         return jsonResponse(withLock_(() => reactivateUser(d, u)));
+      case 'removeUser':
+        requireUserAdmin_(session);
+        return jsonResponse(withLock_(() => removeUser(d, u)));
+
+      // Manajemen lokasi (khusus admin)
+      case 'createLocation':
+        requireUserAdmin_(session);
+        return jsonResponse(withLock_(() => createLocation(d, u)));
+      case 'updateLocation':
+        requireUserAdmin_(session);
+        return jsonResponse(withLock_(() => updateLocation(d, u)));
+      case 'deleteLocation':
+        requireUserAdmin_(session);
+        return jsonResponse(withLock_(() => deleteLocation(d, u)));
       case 'resetPassword':
         requireUserAdmin_(session);
         return jsonResponse(withLock_(() => resetPassword(d, u)));
@@ -770,6 +828,170 @@ function getInitialData(session) {
   return { success: true, data: data };
 }
 
+// ==========================================
+// MANAJEMEN LOKASI (ADMIN)
+// ==========================================
+
+// Kolom keterangan bersifat opsional: dipakai bila sheet LOCATIONS memilikinya.
+const LOCATION_DESC_COLS = ['keterangan', 'deskripsi'];
+
+// Kolom di sheet lain yang menyimpan location_id (dipakai untuk mencegah penghapusan lokasi yang masih terpakai).
+const LOCATION_REF_COLUMNS = [
+  [SHEET_NAMES.ASSETS, ['location_id']],
+  [SHEET_NAMES.TRANSFERS, ['lokasi_asal_id', 'lokasi_tujuan_id']],
+  [SHEET_NAMES.LOANS, ['lokasi_asal_id', 'lokasi_tujuan_id']],
+  [SHEET_NAMES.USAGE, ['location_id']],
+  [SHEET_NAMES.REQUIREMENTS, ['location_id']]
+];
+
+function getLocationRecord_(locationId) {
+  const sheet = getSheet_(SHEET_NAMES.LOCATIONS);
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 2) return null;
+  const headers = values[0].map(h => String(h).trim());
+  const iId = headers.indexOf('location_id');
+  if (iId === -1) throw new Error('Kolom location_id tidak ditemukan di sheet LOCATIONS.');
+  for (let i = 1; i < values.length; i++) {
+    if (sameId_(values[i][iId], locationId)) {
+      return { sheet: sheet, headers: headers, rowIndex: i, obj: rowToObject_(headers, values[i]) };
+    }
+  }
+  return null;
+}
+
+// ID baru mengikuti pola ID yang sudah ada (awalan & jumlah digit), mis. LOC-01 -> LOC-02.
+function nextLocationId_() {
+  let best = null;
+  getSheetObjects(SHEET_NAMES.LOCATIONS).forEach(r => {
+    const m = /^(.*?)(\d+)$/.exec(String(r.location_id || '').trim());
+    if (!m) return;
+    const n = parseInt(m[2], 10);
+    if (!best || n > best.n) best = { prefix: m[1], n: n, pad: m[2].length };
+  });
+  if (!best) best = { prefix: 'LOC-', n: 0, pad: 2 };
+  return best.prefix + String(best.n + 1).padStart(best.pad, '0');
+}
+
+function assertLocationNameFree_(name, exceptId) {
+  const target = name.trim().toLowerCase();
+  const dup = getSheetObjects(SHEET_NAMES.LOCATIONS).some(l =>
+    String(l.nama_lokasi || '').trim().toLowerCase() === target && !sameId_(l.location_id, exceptId));
+  if (dup) fail_('Nama lokasi "' + name + '" sudah ada.');
+}
+
+function createLocation(data, adminUser) {
+  requireFields(data, ['nama_lokasi']);
+  const nama = str_(data.nama_lokasi, 'Nama lokasi', 100, true);
+  const ket = str_(data.keterangan, 'Keterangan', 300);
+  assertLocationNameFree_(nama, '');
+
+  const headers = getHeaders_(SHEET_NAMES.LOCATIONS);
+  if (headers.indexOf('location_id') === -1 || headers.indexOf('nama_lokasi') === -1) {
+    throw new Error('Sheet LOCATIONS wajib memiliki kolom location_id dan nama_lokasi.');
+  }
+  const newId = nextLocationId_();
+  const descCol = LOCATION_DESC_COLS.filter(c => headers.indexOf(c) !== -1)[0];
+
+  const record = { location_id: newId, nama_lokasi: nama };
+  if (descCol) record[descCol] = ket;
+  if (headers.indexOf('status_aktif') !== -1) record.status_aktif = 'Aktif';
+
+  const row = headers.map(h => (record[h] !== undefined ? record[h] : ''));
+  const textCols = ['location_id', 'nama_lokasi'].map(c => headers.indexOf(c));
+  appendRowSafe_(SHEET_NAMES.LOCATIONS, row, textCols);
+  writeAuditLog(adminUser.user_id, adminUser.role_id, 'CREATE_LOCATION', 'LOCATIONS', newId, 'Menambahkan lokasi: ' + nama);
+  return { success: true, location_id: newId, message: 'Lokasi "' + nama + '" berhasil ditambahkan.' };
+}
+
+function updateLocation(data, adminUser) {
+  requireFields(data, ['location_id', 'nama_lokasi']);
+  const rec = getLocationRecord_(str_(data.location_id, 'Lokasi', 50, true));
+  if (!rec) fail_('Lokasi tidak ditemukan.');
+  const nama = str_(data.nama_lokasi, 'Nama lokasi', 100, true);
+  assertLocationNameFree_(nama, rec.obj.location_id);
+
+  const old = String(rec.obj.nama_lokasi || '');
+  const colName = rec.headers.indexOf('nama_lokasi');
+  if (colName === -1) throw new Error('Kolom nama_lokasi tidak ditemukan di sheet LOCATIONS.');
+  setCellSafe_(rec.sheet.getRange(rec.rowIndex + 1, colName + 1), nama, true);
+
+  const descCol = LOCATION_DESC_COLS.filter(c => rec.headers.indexOf(c) !== -1)[0];
+  if (descCol && data.keterangan !== undefined) {
+    const ket = str_(data.keterangan, 'Keterangan', 300);
+    setCellSafe_(rec.sheet.getRange(rec.rowIndex + 1, rec.headers.indexOf(descCol) + 1), ket, true);
+  }
+  writeAuditLog(adminUser.user_id, adminUser.role_id, 'UPDATE_LOCATION', 'LOCATIONS', rec.obj.location_id, 'Ubah lokasi: "' + old + '" -> "' + nama + '"');
+  return { success: true, message: 'Lokasi berhasil diperbarui.' };
+}
+
+function deleteLocation(data, adminUser) {
+  requireFields(data, ['location_id']);
+  const rec = getLocationRecord_(str_(data.location_id, 'Lokasi', 50, true));
+  if (!rec) fail_('Lokasi tidak ditemukan.');
+
+  // Lokasi yang masih dipakai data lain tidak boleh dihapus.
+  const used = [];
+  LOCATION_REF_COLUMNS.forEach(pair => {
+    const rows = getSheetObjects(pair[0]);
+    const n = rows.filter(r => pair[1].some(col => sameId_(r[col], rec.obj.location_id))).length;
+    if (n > 0) used.push(pair[0] + ' (' + n + ' data)');
+  });
+  if (used.length) {
+    fail_('Lokasi tidak dapat dihapus karena masih dipakai di: ' + used.join(', ') + '. Pindahkan data tersebut ke lokasi lain terlebih dahulu, atau cukup ubah namanya.');
+  }
+
+  rec.sheet.deleteRow(rec.rowIndex + 1);
+  writeAuditLog(adminUser.user_id, adminUser.role_id, 'DELETE_LOCATION', 'LOCATIONS', rec.obj.location_id, 'Menghapus lokasi: ' + rec.obj.nama_lokasi);
+  return { success: true, message: 'Lokasi "' + rec.obj.nama_lokasi + '" berhasil dihapus.' };
+}
+
+// ==========================================
+// EXPORT LAPORAN (mengikuti persis isi sheet)
+// ==========================================
+
+// Sheet yang boleh diekspor + kolom rahasia yang tidak ikut diekspor.
+const EXPORT_SHEETS = {
+  ASSETS: SHEET_NAMES.ASSETS,
+  CALIBRATION: SHEET_NAMES.CALIBRATION,
+  MAINTENANCE: SHEET_NAMES.MAINTENANCE,
+  REQUIREMENTS: SHEET_NAMES.REQUIREMENTS
+};
+const EXPORT_HIDDEN_COLS = ['public_token'];
+
+/**
+ * Mengembalikan isi sheet apa adanya: urutan kolom & nama header sama dengan Google Sheet,
+ * seluruh baris (termasuk aset nonaktif), angka tetap angka, tanggal menjadi yyyy-MM-dd.
+ */
+function getExportData(data) {
+  const key = String((data && data.sheet) || '').trim().toUpperCase();
+  const sheetName = EXPORT_SHEETS[key];
+  if (!sheetName) fail_('Sheet tidak dikenali untuk export.');
+
+  const sheet = getSheet_(sheetName);
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 1) return { success: true, data: { sheet: sheetName, headers: [], rows: [] } };
+
+  const allHeaders = values[0].map(h => String(h).trim());
+  const keep = [];
+  allHeaders.forEach((h, idx) => {
+    if (h && EXPORT_HIDDEN_COLS.indexOf(h) === -1) keep.push(idx);
+  });
+
+  const rows = [];
+  for (let r = 1; r < values.length; r++) {
+    const row = values[r];
+    const hasData = keep.some(i => String(row[i] === null || row[i] === undefined ? '' : row[i]).trim() !== '');
+    if (!hasData) continue;   // lewati baris kosong
+    rows.push(keep.map(i => {
+      const v = row[i];
+      if (v === null || v === undefined) return '';
+      if (v instanceof Date) return isNaN(v.getTime()) ? '' : convertDateCell_(v);
+      return v;
+    }));
+  }
+  return { success: true, data: { sheet: sheetName, headers: keep.map(i => allHeaders[i]), rows: rows } };
+}
+
 function enforcePublicRateLimit_() {
   const cache = CacheService.getScriptCache();
   const key = 'pub_rl_' + Math.floor(Date.now() / 60000);
@@ -794,12 +1016,42 @@ function pickLatest_(rows, dateKey) {
   return best;
 }
 
+// Ubah nilai sel (Date / teks) menjadi 'yyyy-MM-dd HH:mm' (atau 'yyyy-MM-dd' bila tanpa jam).
+function toLocalStamp_(v) {
+  if (v === null || v === undefined || v === '') return '';
+  if (v instanceof Date) return isNaN(v.getTime()) ? '' : Utilities.formatDate(v, TZ, 'yyyy-MM-dd HH:mm');
+  const t = String(v).trim();
+  const m = t.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}):(\d{2}))?/);
+  if (!m) return '';
+  return m[2] !== undefined ? m[1] + ' ' + ('0' + m[2]).slice(-2) + ':' + m[3] : m[1];
+}
+
+// Waktu pengecekan terakhir satu aset.
+// 1) Kolom ASSETS.terakhir_dicek (diisi aksi cek cepat) -> sumber 'cek'.
+// 2) Bila kosong/kolom belum ada: aktivitas tercatat terbaru (maintenance, penggunaan, kalibrasi) -> sumber 'aktivitas'.
+function getLastCheckInfo_(rec, assetId, calibrations, maintenances) {
+  const idx = rec.headers.indexOf(LAST_CHECK_COL);
+  if (idx !== -1) {
+    const direct = toLocalStamp_(rec.row[idx]);
+    if (direct) return { waktu: direct, sumber: 'cek' };
+  }
+  const candidates = [];
+  maintenances.forEach(m => candidates.push(toLocalStamp_(m.waktu_lapor) || toLocalStamp_(m.tanggal_laporan)));
+  calibrations.forEach(c => candidates.push(toLocalStamp_(c.tanggal_kalibrasi)));
+  getSheetObjects(SHEET_NAMES.USAGE)
+    .filter(u => sameId_(u.asset_id, assetId))
+    .forEach(u => candidates.push(toLocalStamp_(String(u.tanggal || '').slice(0, 10) + (u.waktu_mulai ? ' ' + u.waktu_mulai : ''))));
+  let best = '';
+  candidates.forEach(c => { if (c && c > best) best = c; });   // string ISO dapat dibandingkan langsung
+  return best ? { waktu: best, sumber: 'aktivitas' } : { waktu: '', sumber: '' };
+}
+
 function getPublicAssetByQR(assetId, publicToken) {
   enforcePublicRateLimit_();
   assetId = String(assetId || '').trim();
-  if (!assetId || assetId.length > 50) return { success: false, message: 'Data alat tidak ditemukan atau sudah dinonaktifkan.' };
-
   const notFound = { success: false, message: 'Data alat tidak ditemukan atau sudah dinonaktifkan.' };
+  if (!assetId || assetId.length > 50) return notFound;
+
   const rec = getAssetRecord_(assetId);
   if (!rec || !isActive_(rec.obj.status_aktif)) return notFound;
 
@@ -812,32 +1064,27 @@ function getPublicAssetByQR(assetId, publicToken) {
   const asset = rec.obj;
 
   const locations = getSheetObjects(SHEET_NAMES.LOCATIONS);
-  const categories = getSheetObjects(SHEET_NAMES.CATEGORIES);
   const calibrations = getSheetObjects(SHEET_NAMES.CALIBRATION).filter(c => sameId_(c.asset_id, assetId));
   const maintenances = getSheetObjects(SHEET_NAMES.MAINTENANCE).filter(m => sameId_(m.asset_id, assetId));
-  const transfers = getSheetObjects(SHEET_NAMES.TRANSFERS).filter(t => sameId_(t.asset_id, assetId));
 
   const loc = locations.find(l => sameId_(l.location_id, asset.location_id));
-  const cat = categories.find(c => sameId_(c.category_id, asset.category_id));
+  const latestCal = pickLatest_(calibrations, 'tanggal_kalibrasi');
+  const lastCheck = getLastCheckInfo_(rec, assetId, calibrations, maintenances);
 
+  // WHITELIST eksplisit: hanya field di bawah ini yang keluar tanpa login.
   return {
     success: true,
     asset: {
       asset_id: asset.asset_id,
       nomor_inventaris: asset.nomor_inventaris,
       nama_alat: asset.nama_alat,
-      kategori: cat ? cat.nama_kategori : asset.category_id,
-      merek: asset.merek,
-      tipe_model: asset.tipe_model,
       nomor_seri: asset.nomor_seri,
       lokasi: loc ? loc.nama_lokasi : asset.location_id,
       kondisi: asset.kondisi,
       status_operasional: asset.status_operasional,
-      status_kewajiban_kalibrasi: asset.status_kewajiban_kalibrasi,
-      // Hanya field yang di-whitelist; biaya, teknisi, ID petugas, dan URL internal tidak ikut.
-      latest_calibration: pick_(pickLatest_(calibrations, 'tanggal_kalibrasi'), PUBLIC_CAL_FIELDS),
-      latest_maintenance: pick_(pickLatest_(maintenances, 'tanggal_laporan'), PUBLIC_MNT_FIELDS),
-      transfer_count: transfers.length
+      tanggal_kalibrasi_berikutnya: latestCal ? String(latestCal.tanggal_berikutnya || '') : '',
+      terakhir_dicek: lastCheck.waktu,
+      terakhir_dicek_sumber: lastCheck.sumber
     }
   };
 }
@@ -1160,6 +1407,70 @@ function returnLoan(data, user) {
   fail_('Transaksi peminjaman tidak ditemukan.');
 }
 
+// Kolom opsional di sheet MAINTENANCE (tambahkan header di sheet bila ingin menyimpannya):
+//   shift, waktu_lapor. Hanya dipakai bila posisinya SETELAH 13 kolom dasar.
+const MAINTENANCE_BASE_COLS = 13;
+
+function fillOptionalColumns_(sheetName, row, baseLen, values) {
+  const headers = getHeaders_(sheetName);
+  const textCols = [];
+  Object.keys(values).forEach(name => {
+    const idx = headers.indexOf(name);
+    if (idx >= baseLen) {
+      while (row.length <= idx) row.push('');
+      row[idx] = values[name];
+      textCols.push(idx);
+    }
+  });
+  return textCols;
+}
+
+// ==========================================
+// TAHAP 2: AKSI CEPAT DARI KARTU QR PUBLIK
+// ==========================================
+
+// Preset 'baik': tidak membuat baris MAINTENANCE dan TIDAK mengirim WhatsApp (berbeda dari
+// createMaintenance yang selalu memicu WA). Hanya menandai waktu cek + merapikan status alat.
+function quickActionCek_(data, user) {
+  requireFields(data, ['asset_id']);
+  const asset = assertAssetExists(data.asset_id, { mustBeActive: true });
+  const catatan = str_(data.catatan, 'Catatan', 500);
+  const stamp = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm');
+
+  const fields = {};
+  fields[LAST_CHECK_COL] = stamp;   // diabaikan oleh updateAssetFields_ bila kolom belum ada di sheet
+  if (String(asset.kondisi) !== 'Baik') fields.kondisi = 'Baik';
+  if (String(asset.status_operasional) === 'Dalam Perbaikan') fields.status_operasional = 'Tersedia';
+  updateAssetFields_(asset.asset_id, fields);
+
+  writeAuditLog(user.user_id, user.role_id, 'QUICK_CHECK', 'ASSETS', asset.asset_id,
+    'Cek kondisi cepat: Kondisi Baik / Siap Pakai' + (catatan ? ' — ' + catatan : ''));
+  return { success: true, message: 'Pengecekan kondisi berhasil dicatat.', terakhir_dicek: stamp };
+}
+
+// Preset bermasalah (Baterai Lemah / Kebocoran Sirkuit / Perlu Kalibrasi): dibungkus langsung ke
+// createMaintenance() yang sudah ada supaya aturan validasi, media, dan WhatsApp tetap satu jalur.
+function quickActionLapor_(data, preset, user) {
+  const catatan = str_(data.catatan, 'Catatan', 500);
+  return createMaintenance({
+    asset_id: data.asset_id,
+    jenis_maintenance: 'Corrective',
+    deskripsi_kerusakan: preset.label + (catatan ? ' — ' + catatan : ''),
+    media: data.media
+  }, user);
+}
+
+// Preset 'pindah_lokasi': dibungkus langsung ke createTransfer() yang sudah ada.
+function quickActionMutasi_(data, user) {
+  requireFields(data, ['lokasi_tujuan_id']);
+  const catatan = str_(data.catatan, 'Catatan', 500);
+  return createTransfer({
+    asset_id: data.asset_id,
+    lokasi_tujuan_id: data.lokasi_tujuan_id,
+    catatan: catatan
+  }, user);
+}
+
 function createMaintenance(data, user) {
   requireFields(data, ['asset_id']);
   const asset = assertAssetExists(data.asset_id, { mustBeActive: true });
@@ -1177,23 +1488,36 @@ function createMaintenance(data, user) {
     fail_('Alat sedang dipinjam. Selesaikan pengembalian sebelum mencatat perbaikan.');
   }
 
+  const deskripsi = str_(data.deskripsi_kerusakan, 'Deskripsi kerusakan', 2000);
+  const tindakan = str_(data.tindakan_perbaikan, 'Tindakan perbaikan', 2000);
+  const shift = str_(data.shift, 'Shift', 30);
+
   const newId = generateNextId(SHEET_NAMES.MAINTENANCE, 'MNT-', 3);
+
+  // Media bukti (opsional). Gagal/ditolak -> laporan tetap tersimpan, status dikembalikan ke klien.
+  const media = processMaintenanceMedia_(data.media, newId, asset.asset_id, getWaConfig_());
+  const dokumentasiUrl = media.driveUrl || str_(data.dokumentasi_url, 'URL dokumentasi', 1000);
+
   const row = [
     newId,
     asset.asset_id,
     jenis,
     tanggalLaporan,
     isoDate_(data.jadwal_pm, 'Jadwal PM', false),
-    str_(data.deskripsi_kerusakan, 'Deskripsi kerusakan', 2000),
+    deskripsi,
     user.user_id,
     str_(data.teknisi_id, 'Teknisi', 50),
-    str_(data.tindakan_perbaikan, 'Tindakan perbaikan', 2000),
+    tindakan,
     num_(data.biaya_perbaikan, 'Biaya perbaikan'),
     tanggalSelesai,
     statusPerbaikan,
-    str_(data.dokumentasi_url, 'URL dokumentasi', 1000)
+    dokumentasiUrl
   ];
-  appendRowSafe_(SHEET_NAMES.MAINTENANCE, row);
+  const optText = fillOptionalColumns_(SHEET_NAMES.MAINTENANCE, row, MAINTENANCE_BASE_COLS, {
+    shift: shift,
+    waktu_lapor: Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm')
+  });
+  appendRowSafe_(SHEET_NAMES.MAINTENANCE, row, optText);
 
   if (selesai) {
     const fields = { kondisi: 'Baik' };
@@ -1206,7 +1530,25 @@ function createMaintenance(data, user) {
   }
 
   writeAuditLog(user.user_id, user.role_id, 'MAINTENANCE', 'MAINTENANCE', newId, 'Maintenance (' + jenis + ') aset ' + asset.asset_id);
-  return { success: true, maintenance_id: newId, message: 'Data maintenance berhasil disimpan.' };
+
+  // Konteks untuk WhatsApp.gs (dibaca ulang agar status aset sudah yang terbaru).
+  const fresh = getAssetRecord_(asset.asset_id);
+  return {
+    success: true,
+    maintenance_id: newId,
+    message: 'Data maintenance berhasil disimpan.',
+    __wa: {
+      recordId: newId,
+      asset: fresh ? fresh.obj : asset,
+      selesai: selesai,
+      jenis: jenis,
+      statusPerbaikan: statusPerbaikan,
+      detail: deskripsi || tindakan,
+      shift: shift,
+      explicitStatus: data.status_kesiapan,
+      media: media
+    }
+  };
 }
 
 function createCalibration(data, user) {
