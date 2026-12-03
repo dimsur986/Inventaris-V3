@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="apple-touch-icon" href="logo-icon.png" />
   <meta name="theme-color" content="#082B4D" />
-  <link rel="stylesheet" href="styles.css?v=5" />
+  <link rel="stylesheet" href="styles.css?v=7" />
   <!-- Library QR Code Generator & Camera Scanner -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -181,11 +181,26 @@
           </div>
         </div>
 
+        <!-- BAR PILIH & CETAK LABEL QR -->
+        <div class="print-bar" id="assetPrintBar">
+          <div class="print-bar-info">
+            <strong id="assetSelCount">0 alat dipilih</strong>
+            <span id="assetSelScope">Pilih Semua dan Cetak Semua mengikuti filter yang aktif.</span>
+          </div>
+          <div class="action-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnSelectAllAssets">Pilih Semua</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnClearAssetSel" disabled>Bersihkan Pilihan</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnPrintSelected" disabled>Cetak Terpilih (0)</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnPrintAll">Cetak Semua</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="table-responsive">
             <table class="data-table" id="assetsTable">
               <thead>
                 <tr>
+                  <th class="col-select"><input type="checkbox" id="assetSelectPage" aria-label="Pilih semua alat di halaman ini" title="Pilih semua di halaman ini" /></th>
                   <th>ID / No. Inventaris</th>
                   <th>Nama Alat</th>
                   <th>Kategori</th>
@@ -237,15 +252,11 @@
               <label>Pilih Alat Inventaris</label>
               <select id="qrAssetSelect"></select>
             </div>
-            <div id="qrPreviewBox" class="qr-label-preview">
-              <div id="qrCanvas"></div>
-              <div class="qr-label-meta">
-                <strong id="qrLabelName">Pilih alat untuk menampilkan QR</strong>
-                <span id="qrLabelNumber">-</span>
-                <small id="qrLabelLoc">-</small>
-              </div>
+            <div id="qrPreviewBox">
+              <p class="text-muted qr-preview-empty">Pilih alat untuk menampilkan label QR.</p>
             </div>
             <button class="btn btn-primary mt-12" id="btnPrintQr">Cetak Label QR</button>
+            <p class="text-muted mt-12" style="font-size: 12.5px;">Untuk mencetak banyak label sekaligus, gunakan Cetak Terpilih atau Cetak Semua di menu Master Inventaris.</p>
           </div>
         </div>
       </section>
@@ -431,6 +442,6 @@
   </div>
 
   <script src="media-client.js?v=1"></script>
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

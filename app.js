@@ -8,6 +8,15 @@
  *  2. Referensi "Gedung Bedah Sentral Lantai 2" dihapus dari tampilan (kartu lokasi, kartu QR publik).
  *  3. Field biaya/harga dihapus dari form alat, form maintenance, dan export.
  *  4. Kartu QR publik dirapikan (kategori, status kalibrasi, catatan, layout HP).
+ *
+ * REVISI (app.js?v=11)
+ *  5. Kartu label QR baru (horizontal 2 kolom, QR utuh + quiet zone) dipakai di preview tab QR dan cetak.
+ *  6. Master Inventaris: checkbox pilih alat, Pilih Semua, Bersihkan Pilihan, Cetak Terpilih, Cetak Semua.
+ *  7. Pratinjau cetak label A4 (grid 2 kolom, 10 label/halaman) + peringatan jumlah label banyak.
+ *
+ * REVISI (app.js?v=12)
+ *  8. Landing QR publik tanpa login: identitas unit + dua tombol (Cek Kondisi, Lapor Kendala & Mutasi).
+ *  9. Lapor: "Rusak" (catatan + foto/video) dan "Pindah Lokasi" -> action publik publicReport (Apps Script).
  */
 
 const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzye27ka68PT4_qaB2iw2UQdM9eTkPRJyOOI7cAUjAq8yaxZojj2PxSoqnTiaol8xAj1A/exec';
@@ -32,7 +41,10 @@ let STATE = {
   assetPage: 1,
   assetPageSize: 10,
   qrScanner: null,
-  charts: {}
+  charts: {},
+  selectedAssets: new Set(),   // asset_id yang dicentang untuk cetak label (bertahan antar halaman/filter)
+  assetFilteredIds: [],        // asset_id hasil filter aktif (semua halaman)
+  assetPageIds: []             // asset_id yang tampil di halaman tabel saat ini
 };
 
 let forcePasswordModalOpen = false;
@@ -231,13 +243,16 @@ function bindEvents() {
   document.getElementById('locAdminSearch').addEventListener('input', renderLocationsAdminTable);
 
   document.getElementById('qrAssetSelect').addEventListener('change', generateSelectedAssetQR);
-  document.getElementById('btnPrintQr').addEventListener('click', printQrLabel);
+  bindAssetPrintEvents();   // btnPrintQr + bar pilih/cetak label di Master Inventaris
   window.addEventListener('afterprint', () => {
-    document.body.classList.remove('print-qr');
+    document.body.classList.remove('print-labels');
     const pageStyle = document.getElementById('qrPrintPageSize');
     if (pageStyle) pageStyle.remove();
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (isLabelPreviewOpen()) closeLabelPreview(); else closeModal();
+  });
   document.getElementById('btnStartScan').addEventListener('click', startQrScanner);
   document.getElementById('btnStopScan').addEventListener('click', stopQrScanner);
 }
@@ -556,13 +571,14 @@ function renderDashboard() {
   document.getElementById('dashAlertsList').innerHTML = alerts.length ? alerts.join('') : '<p class="text-muted">Tidak ada peringatan kritis saat ini.</p>';
 }
 
-function renderAssetsTable() {
+// Daftar alat sesuai filter aktif di Master Inventaris (dipakai tabel dan Cetak Semua).
+function getFilteredAssets() {
   const q = document.getElementById('assetSearch').value.toLowerCase();
   const catF = document.getElementById('assetFilterCategory').value;
   const locF = document.getElementById('assetFilterLocation').value;
   const condF = document.getElementById('assetFilterCondition').value;
 
-  const filtered = STATE.data.assets.filter(a => {
+  return STATE.data.assets.filter(a => {
     if (catF && a.category_id !== catF) return false;
     if (locF && a.location_id !== locF) return false;
     if (condF && a.kondisi !== condF) return false;
@@ -572,16 +588,23 @@ function renderAssetsTable() {
     }
     return true;
   });
+}
+
+function renderAssetsTable() {
+  const filtered = getFilteredAssets();
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / STATE.assetPageSize));
   if (STATE.assetPage > totalPages) STATE.assetPage = totalPages;
   const start = (STATE.assetPage - 1) * STATE.assetPageSize;
   const paged = filtered.slice(start, start + STATE.assetPageSize);
+  STATE.assetFilteredIds = filtered.map(a => a.asset_id);
+  STATE.assetPageIds = paged.map(a => a.asset_id);
 
   document.querySelector('#assetsTable tbody').innerHTML = !paged.length
-    ? '<tr><td colspan="8" class="empty-row">Tidak ada alat yang cocok.</td></tr>'
+    ? '<tr><td colspan="9" class="empty-row">Tidak ada alat yang cocok.</td></tr>'
     : paged.map(a => `
-    <tr>
+    <tr class="${STATE.selectedAssets.has(a.asset_id) ? 'row-selected' : ''}">
+      <td class="col-select"><input type="checkbox" class="asset-select" data-id="${esc(a.asset_id)}" aria-label="Pilih ${esc(a.nama_alat)}" ${STATE.selectedAssets.has(a.asset_id) ? 'checked' : ''} /></td>
       <td><strong>${esc(a.nomor_inventaris)}</strong><br><small>${esc(a.asset_id)}</small></td>
       <td>${esc(a.nama_alat)}</td>
       <td>${esc(getCategoryName(a.category_id))}</td>
@@ -607,6 +630,7 @@ function renderAssetsTable() {
       <button class="btn btn-secondary btn-sm" ${STATE.assetPage >= totalPages ? 'disabled' : ''} onclick="changeAssetPage(1)">Berikutnya</button>
     </div>
   `;
+  updateAssetSelectionUi();
 }
 
 // ------------------------------------------------------------------
@@ -667,6 +691,7 @@ async function executeDeleteAsset(assetId, btn) {
 // tanpa mereset filter, halaman, maupun lokasi terpilih milik pengguna.
 function removeAssetFromState_(assetId) {
   STATE.data.assets = STATE.data.assets.filter(x => x.asset_id !== assetId);
+  STATE.selectedAssets.delete(assetId);
 
   // Dropdown generator QR (hanya opsi ini; filter lain jangan disentuh)
   const qrSel = document.getElementById('qrAssetSelect');
@@ -826,25 +851,15 @@ function renderRequirementsTable() {
 
 function generateSelectedAssetQR() {
   const assetId = document.getElementById('qrAssetSelect').value;
-  const container = document.getElementById('qrCanvas');
-  container.innerHTML = '';
-  if (!assetId) return;
-
-  const asset = STATE.data.assets.find(a => a.asset_id === assetId);
-  const tokenPart = asset.public_token ? `&t=${encodeURIComponent(asset.public_token)}` : '';
-  const scanUrl = `${window.location.origin}${window.location.pathname}?qr=${encodeURIComponent(asset.asset_id)}${tokenPart}`;
-
+  const box = document.getElementById('qrPreviewBox');
+  const asset = assetId ? STATE.data.assets.find(a => a.asset_id === assetId) : null;
+  if (!asset) {
+    box.innerHTML = '<p class="text-muted qr-preview-empty">Pilih alat untuk menampilkan label QR.</p>';
+    return;
+  }
   if (typeof QRCode === 'undefined') { showToast('Library QR Code belum termuat. Periksa koneksi internet.', 'error'); return; }
-  // correctLevel 'M' (bukan default 'H'): lebih sedikit modul untuk payload URL yang sama,
-  // sehingga label tetap terbaca scanner pada ukuran cetak kecil (6x4 cm).
-  new QRCode(container, { text: scanUrl, width: 132, height: 132, correctLevel: QRCode.CorrectLevel.M });
-  // TAHAP 3: isi label sesuai spesifikasi cetak — Nama Alat, Kode Aset (asset_id, BUKAN nomor
-  // inventaris), SN (strip bila kosong), Lokasi. "Instalasi Anestesi" ditambahkan lewat CSS
-  // (#qrPreviewBox::before) supaya tidak perlu elemen HTML baru.
-  document.getElementById('qrLabelName').textContent = asset.nama_alat;
-  document.getElementById('qrLabelNumber').textContent = `Kode Aset: ${asset.asset_id}`;
-  document.getElementById('qrLabelLoc').innerHTML =
-    `SN: ${esc(asset.nomor_seri || '-')}<br>Lokasi: ${esc(getLocationName(asset.location_id) || '-')}`;
+  // Kartu yang sama persis dengan hasil cetak A4 (lihat buildLabelCard).
+  box.innerHTML = buildLabelCard(asset, makeQrDataUrl(buildAssetScanUrl(asset)));
 }
 
 function startQrScanner() {
@@ -956,25 +971,264 @@ function openQuickReport() {
   });
 }
 
-// TAHAP 3: ukuran label 6x4 cm. @page disuntik lewat <style> dinamis (bukan ditulis statis di
-// CSS) karena @page tidak bisa dibuat kondisional dengan selector class body.print-qr — dengan
-// cara ini laporan/cetak lain yang memakai ukuran kertas normal tidak ikut terpengaruh.
-// Didukung Chrome desktop & Chrome Android; pada sebagian printer label, ukuran kertas custom
-// masih perlu dipilih manual sekali di dialog cetak (lihat catatan uji).
-function printQrLabel() {
-  if (!document.getElementById('qrAssetSelect').value) {
-    showToast('Pilih alat terlebih dahulu.', 'warning');
-    return;
+// ==========================================
+// LABEL QR: KARTU, PILIH ALAT, PRATINJAU & CETAK A4
+// ==========================================
+// Tata letak cetak: A4 portrait, margin 10 mm -> area 190 x 277 mm.
+// Kartu 92,5 x 50 mm, 2 kolom (celah 5 mm) x 5 baris = 10 label per halaman (tinggi 270 mm).
+// Halaman disusun eksplisit per 10 label (bukan mengandalkan pemecahan grid oleh browser),
+// supaya satu kartu tidak pernah terpotong di antara dua halaman.
+const LABELS_PER_PAGE = 10;
+const LABEL_WARN_COUNT = 50;   // >= 50 label (5+ halaman A4): tampilkan peringatan ringan
+let labelRenderToken = 0;      // membatalkan render pratinjau yang sudah usang
+
+function buildAssetScanUrl(asset) {
+  const tokenPart = asset.public_token ? `&t=${encodeURIComponent(asset.public_token)}` : '';
+  return `${window.location.origin}${window.location.pathname}?qr=${encodeURIComponent(asset.asset_id)}${tokenPart}`;
+}
+
+// QR dibuat 512 px lalu diperkecil lewat CSS -> tetap tajam saat dicetak (ukuran tercetak ~31 mm).
+// correctLevel 'M' (bukan default 'H'): modul lebih sedikit untuk payload URL yang sama, jadi lebih mudah dipindai.
+function makeQrDataUrl(text, size = 512) {
+  const tmp = document.createElement('div');
+  tmp.style.cssText = 'position:fixed;left:-9999px;top:0;';
+  document.body.appendChild(tmp);
+  try {
+    new QRCode(tmp, { text, width: size, height: size, correctLevel: QRCode.CorrectLevel.M });
+    const canvas = tmp.querySelector('canvas');
+    return canvas ? canvas.toDataURL('image/png') : '';
+  } catch (_) {
+    return '';
+  } finally {
+    tmp.remove();
   }
+}
+
+// Kartu label horizontal: header tipis, kiri QR (quiet zone putih), kanan identitas aset.
+// Kode Aset = asset_id (BUKAN nomor inventaris).
+function buildLabelCard(asset, qrSrc) {
+  const code = String(asset.asset_id || '');
+  const name = asset.nama_alat || '-';
+  const qr = qrSrc
+    ? `<img src="${qrSrc}" alt="QR Code ${esc(code)}" />`
+    : '<span class="lbl-qr-fail">QR gagal dibuat</span>';
+  return `
+    <article class="lbl-card">
+      <header class="lbl-head">
+        <img class="lbl-logo" src="logo-icon.png?v=3" alt="" onerror="this.style.display='none'" />
+        <span>INSTALASI ANESTESI — RSUA</span>
+      </header>
+      <div class="lbl-body">
+        <div class="lbl-qr">${qr}</div>
+        <div class="lbl-info">
+          <div class="lbl-code${code.length > 12 ? ' lbl-code-sm' : ''}">${esc(code)}</div>
+          <div class="lbl-name" title="${esc(name)}">${esc(name)}</div>
+          <div class="lbl-meta">
+            <div>SN: ${esc(asset.nomor_seri || '-')}</div>
+            <div>Lokasi: ${esc(getLocationName(asset.location_id) || '-')}</div>
+          </div>
+        </div>
+      </div>
+    </article>`;
+}
+
+// ---------- Pilih alat (checkbox) ----------
+
+function getSelectedAssets() {
+  return STATE.data.assets.filter(a => STATE.selectedAssets.has(a.asset_id));
+}
+
+// Ringkasan filter aktif, mis. "lokasi OK 1" atau "semua alat".
+function describeAssetFilterScope() {
+  const val = id => document.getElementById(id).value;
+  const parts = [];
+  if (val('assetFilterLocation')) parts.push(`lokasi ${getLocationName(val('assetFilterLocation'))}`);
+  if (val('assetFilterCategory')) parts.push(`kategori ${getCategoryName(val('assetFilterCategory'))}`);
+  if (val('assetFilterCondition')) parts.push(`kondisi ${val('assetFilterCondition')}`);
+  if (val('assetSearch').trim()) parts.push(`pencarian "${val('assetSearch').trim()}"`);
+  return parts.length ? parts.join(', ') : 'semua alat';
+}
+
+function updateAssetSelectionUi() {
+  const el = id => document.getElementById(id);
+  if (!el('assetSelCount')) return;
+  const sel = STATE.selectedAssets;
+  const selCount = getSelectedAssets().length;
+  const total = STATE.assetFilteredIds.length;
+  const allSelected = total > 0 && STATE.assetFilteredIds.every(id => sel.has(id));
+
+  el('assetSelCount').textContent = `${selCount} alat dipilih`;
+  el('assetSelScope').textContent = `Pilih Semua dan Cetak Semua mengikuti filter aktif: ${total} alat (${describeAssetFilterScope()}).`;
+  el('btnPrintSelected').textContent = `Cetak Terpilih (${selCount})`;
+  el('btnPrintSelected').disabled = selCount === 0;
+  el('btnClearAssetSel').disabled = selCount === 0;
+  el('btnSelectAllAssets').disabled = total === 0 || allSelected;
+  el('btnPrintAll').disabled = total === 0;
+
+  const pageIds = STATE.assetPageIds;
+  const pageSel = pageIds.filter(id => sel.has(id)).length;
+  const pageCb = el('assetSelectPage');
+  pageCb.disabled = pageIds.length === 0;
+  pageCb.checked = pageIds.length > 0 && pageSel === pageIds.length;
+  pageCb.indeterminate = pageSel > 0 && pageSel < pageIds.length;
+}
+
+function bindAssetPrintEvents() {
+  const $ = id => document.getElementById(id);
+
+  $('btnPrintQr').addEventListener('click', printQrLabel);
+
+  // Delegasi: tbody tetap sama walau isinya dirender ulang.
+  document.querySelector('#assetsTable tbody').addEventListener('change', e => {
+    const cb = e.target.closest ? e.target.closest('.asset-select') : null;
+    if (!cb) return;
+    if (cb.checked) STATE.selectedAssets.add(cb.dataset.id); else STATE.selectedAssets.delete(cb.dataset.id);
+    const tr = cb.closest('tr');
+    if (tr) tr.classList.toggle('row-selected', cb.checked);
+    updateAssetSelectionUi();
+  });
+  $('assetSelectPage').addEventListener('change', e => {
+    STATE.assetPageIds.forEach(id => { if (e.target.checked) STATE.selectedAssets.add(id); else STATE.selectedAssets.delete(id); });
+    renderAssetsTable();
+  });
+  $('btnSelectAllAssets').addEventListener('click', () => {
+    STATE.assetFilteredIds.forEach(id => STATE.selectedAssets.add(id));
+    renderAssetsTable();
+  });
+  $('btnClearAssetSel').addEventListener('click', () => {
+    STATE.selectedAssets.clear();
+    renderAssetsTable();
+  });
+  $('btnPrintSelected').addEventListener('click', () => {
+    const list = getSelectedAssets();
+    if (!list.length) { showToast('Belum ada alat yang dipilih.', 'warning'); return; }
+    openLabelPreview(list, 'alat terpilih');
+  });
+  $('btnPrintAll').addEventListener('click', () => {
+    openLabelPreview(getFilteredAssets(), describeAssetFilterScope());
+  });
+}
+
+// ---------- Pratinjau cetak ----------
+
+function ensureLabelOverlay() {
+  let root = document.getElementById('labelPrintRoot');
+  if (root) return root;
+  root = document.createElement('div');
+  root.id = 'labelPrintRoot';
+  root.className = 'lbl-overlay hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-label', 'Pratinjau cetak label QR');
+  root.innerHTML = `
+    <div class="lbl-toolbar">
+      <div class="lbl-toolbar-info">
+        <strong>Pratinjau Label QR</strong>
+        <span id="lblSummary"></span>
+      </div>
+      <div class="action-group">
+        <button type="button" class="btn btn-primary" id="lblBtnPrint" disabled>Cetak / Simpan PDF</button>
+        <button type="button" class="btn btn-secondary" id="lblBtnClose">Tutup</button>
+      </div>
+    </div>
+    <div class="lbl-notes" id="lblNotes"></div>
+    <div class="lbl-stage" id="lblStage"></div>`;
+  document.body.appendChild(root);   // harus anak langsung <body>: aturan @media print menyembunyikan saudara-saudaranya
+  root.querySelector('#lblBtnClose').addEventListener('click', closeLabelPreview);
+  root.querySelector('#lblBtnPrint').addEventListener('click', printLabelSheets);
+  return root;
+}
+
+function isLabelPreviewOpen() {
+  const root = document.getElementById('labelPrintRoot');
+  return !!root && !root.classList.contains('hidden');
+}
+
+function closeLabelPreview() {
+  labelRenderToken++;   // hentikan render yang masih berjalan
+  const root = document.getElementById('labelPrintRoot');
+  if (root) root.classList.add('hidden');
+  const stage = document.getElementById('lblStage');
+  if (stage) stage.innerHTML = '';
+  document.body.classList.remove('lbl-open', 'print-labels');
+  const pageStyle = document.getElementById('qrPrintPageSize');
+  if (pageStyle) pageStyle.remove();
+}
+
+async function openLabelPreview(assets, scopeText) {
+  if (!assets || !assets.length) { showToast('Tidak ada alat untuk dicetak.', 'warning'); return; }
+  if (typeof QRCode === 'undefined') { showToast('Library QR Code belum termuat. Periksa koneksi internet.', 'error'); return; }
+
+  const root = ensureLabelOverlay();
+  const token = ++labelRenderToken;
+  const total = assets.length;
+  const pages = Math.ceil(total / LABELS_PER_PAGE);
+  const printBtn = document.getElementById('lblBtnPrint');
+  const stage = document.getElementById('lblStage');
+
+  printBtn.disabled = true;
+  document.getElementById('lblSummary').textContent =
+    `${total} label, ${pages} halaman A4${scopeText ? ' (' + scopeText + ')' : ''}`;
+  const notes = [];
+  if (total >= LABEL_WARN_COUNT) {
+    notes.push(`<div class="lbl-note lbl-note-warn">Jumlah label cukup banyak: ${total} label (${pages} halaman). Pembuatan pratinjau dan proses cetak bisa memakan waktu. Pertimbangkan mencetak per lokasi.</div>`);
+  }
+  notes.push('<div class="lbl-note">Di dialog cetak, pilih kertas A4, skala 100%, dan matikan opsi "Header dan footer" agar URL serta tanggal tidak ikut tercetak.</div>');
+  document.getElementById('lblNotes').innerHTML = notes.join('');
+  stage.innerHTML = `<div class="lbl-progress" id="lblProgress">Menyiapkan label 0 / ${total}...</div>`;
+  root.classList.remove('hidden');
+  document.body.classList.add('lbl-open');
+
+  const cards = [];
+  for (let i = 0; i < total; i++) {
+    cards.push(buildLabelCard(assets[i], makeQrDataUrl(buildAssetScanUrl(assets[i]))));
+    if ((i + 1) % 6 === 0 && i + 1 < total) {
+      const prog = document.getElementById('lblProgress');
+      if (prog) prog.textContent = `Menyiapkan label ${i + 1} / ${total}...`;
+      await new Promise(r => setTimeout(r, 0));   // beri napas ke UI
+      if (token !== labelRenderToken) return;     // pratinjau ditutup / diganti
+    }
+  }
+  if (token !== labelRenderToken) return;
+
+  const sheets = [];
+  for (let p = 0; p < pages; p++) {
+    const chunk = cards.slice(p * LABELS_PER_PAGE, (p + 1) * LABELS_PER_PAGE).join('');
+    sheets.push(`
+      <div class="lbl-page">
+        <div class="lbl-pageno">Halaman ${p + 1} dari ${pages}</div>
+        <section class="lbl-sheet" aria-label="Halaman ${p + 1} dari ${pages}"><div class="lbl-grid">${chunk}</div></section>
+      </div>`);
+  }
+  stage.innerHTML = sheets.join('');
+  stage.scrollTop = 0;
+  printBtn.disabled = false;
+  printBtn.focus();
+}
+
+// @page disuntik lewat <style> dinamis (bukan statis di CSS) supaya cetak laporan lain
+// yang memakai ukuran kertas normal tidak ikut terpengaruh.
+function printLabelSheets() {
   let pageStyle = document.getElementById('qrPrintPageSize');
   if (!pageStyle) {
     pageStyle = document.createElement('style');
     pageStyle.id = 'qrPrintPageSize';
     document.head.appendChild(pageStyle);
   }
-  pageStyle.textContent = '@page { size: 60mm 40mm; margin: 0; }';
-  document.body.classList.add('print-qr');
+  pageStyle.textContent = '@page { size: A4 portrait; margin: 10mm; }';
+  document.body.classList.add('print-labels');
   window.print();
+}
+
+// Tombol "Cetak Label QR" di tab QR: pratinjau A4 berisi satu label alat yang dipilih.
+function printQrLabel() {
+  const assetId = document.getElementById('qrAssetSelect').value;
+  const asset = assetId ? STATE.data.assets.find(a => a.asset_id === assetId) : null;
+  if (!asset) {
+    showToast('Pilih alat terlebih dahulu.', 'warning');
+    return;
+  }
+  openLabelPreview([asset], asset.asset_id);
 }
 
 function parseAssetIdFromScan(text) {
@@ -1006,7 +1260,7 @@ function handleScannedText(text) {
 
 const RETURN_TO_KEY = 'aams_return_to';
 const RETURN_TO_TTL_MS = 10 * 60 * 1000;                              // returnTo kedaluwarsa 10 menit
-const QR_ACTIONS = { cek: 'Cek Kondisi', lapor: 'Lapor Kendala / Mutasi' };   // WHITELIST aksi yang boleh di-deep link
+const QR_ACTIONS = { cek: 'Cek Kondisi', lapor: 'Lapor Kendala & Mutasi' };   // WHITELIST aksi yang boleh di-deep link
 const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,50}$/;                          // WHITELIST bentuk kode aset
 const BULAN_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
@@ -1110,14 +1364,17 @@ function hasSession_() {
 function updatePublicSessionLine_() {
   const el = document.getElementById('pqSession');
   if (!el) return;
+  // REVISI v12: kartu terbuka untuk umum. Login hanya untuk petugas yang ingin masuk ke aplikasi penuh.
   if (hasSession_()) {
-    el.innerHTML = `Masuk sebagai <strong>${esc(STATE.user.nama_lengkap || STATE.user.username || '-')}</strong> · <button type="button" class="pq-link" id="pqLogout">Keluar</button>`;
+    el.innerHTML = `Masuk sebagai <strong>${esc(STATE.user.nama_lengkap || STATE.user.username || '-')}</strong> · <button type="button" class="pq-link" id="pqOpenApp">Buka aplikasi</button> · <button type="button" class="pq-link" id="pqLogout">Keluar</button>`;
+    document.getElementById('pqOpenApp').addEventListener('click', () => enterAppFromPublic_(''));
     document.getElementById('pqLogout').addEventListener('click', () => {
       clearReturnTo_();
       handleLogout();
     });
   } else {
-    el.textContent = 'Kartu ini bisa dilihat tanpa login. Masuk hanya diperlukan untuk mengecek atau melapor.';
+    el.innerHTML = `Halaman ini terbuka untuk umum, tanpa login. Petugas: <button type="button" class="pq-link" id="pqStaffLogin">Masuk ke aplikasi</button>`;
+    document.getElementById('pqStaffLogin').addEventListener('click', () => openQuickLogin_('', 'Masuk sebagai petugas untuk membuka aplikasi AAMS.'));
   }
 }
 
@@ -1156,38 +1413,34 @@ async function renderPublicQrPage(cleanId, publicToken) {
       box.innerHTML = `${logo}<h3>Data Tidak Ditemukan</h3><p>Format kode aset tidak valid.</p>`;
       return;
     }
-    publicQrCtx = { assetId: resolvedId, token: publicToken || '' };
+    publicQrCtx = {
+      assetId: resolvedId,
+      token: publicToken || '',
+      asset: a,
+      locations: Array.isArray(res.locations) ? res.locations : []
+    };
 
-    const catatan = stripLegacyBuilding_(a.catatan);
+    // REVISI v12: bagian atas = identitas inti + dua tombol. Detail kondisi dan form dibuka di #pqPanel.
     box.innerHTML = `
       ${logo}
-      <div class="brand-badge">AAMS RSUA • KARTU RINGKAS ALAT</div>
+      <div class="brand-badge">AAMS RSUA • INSTALASI ANESTESI</div>
       <h2 class="pq-name">${esc(a.nama_alat || '-')}</h2>
       <div class="pq-list">
-        ${pqRow_('No. Inventaris', `<span class="pq-mono">${esc(a.nomor_inventaris || '-')}</span><small>ID: ${esc(resolvedId)}</small>`)}
-        ${pqRow_('Kategori', esc(a.kategori || '-'))}
-        ${pqRow_('Serial Number', esc(a.nomor_seri || '-'))}
-        ${pqRow_('Lokasi', esc(stripLegacyBuilding_(a.lokasi) || '-'))}
-        ${pqRow_('Kondisi', conditionBadgeHtml_(a.kondisi) + (a.status_operasional ? `<small>${esc(a.status_operasional)}</small>` : ''))}
-        ${pqRow_('Status Kalibrasi', calibrationCellHtml_(a.tanggal_kalibrasi_berikutnya, a.status_kalibrasi))}
-        ${pqRow_('Pengecekan Terakhir', lastCheckCellHtml_(a))}
-        ${catatan ? pqRow_('Catatan', esc(catatan), 'pq-row-note') : ''}
+        ${pqRow_('Kode Aset', `<span class="pq-mono">${esc(resolvedId)}</span>`)}
+        ${pqRow_('Serial Number', pqVal_(a.nomor_seri, 'Belum diisi'))}
+        ${pqRow_('Lokasi Saat Ini', pqVal_(stripLegacyBuilding_(a.lokasi), 'Belum diisi'))}
       </div>
       <div class="pq-actions">
-        <button type="button" class="pq-btn pq-btn-primary" data-qr-action="cek">${esc(QR_ACTIONS.cek)}</button>
-        <button type="button" class="pq-btn pq-btn-warn" data-qr-action="lapor">${esc(QR_ACTIONS.lapor)}</button>
+        <button type="button" class="pq-btn pq-btn-primary" data-qr-action="cek" aria-pressed="false">${esc(QR_ACTIONS.cek)}</button>
+        <button type="button" class="pq-btn pq-btn-warn" data-qr-action="lapor" aria-pressed="false">${esc(QR_ACTIONS.lapor)}</button>
       </div>
+      <div id="pqPanel" class="pq-panel hidden" aria-live="polite"></div>
       <p class="pq-session" id="pqSession"></p>
     `;
     box.querySelectorAll('[data-qr-action]').forEach(btn => {
       btn.addEventListener('click', () => handlePublicAction_(btn.getAttribute('data-qr-action')));
     });
     updatePublicSessionLine_();
-
-    const rt = readReturnTo_();
-    if (rt && rt.asset_id === resolvedId && !hasSession_()) {
-      openQuickLogin_(rt.action, 'Sesi Anda sudah berakhir. Silakan masuk kembali untuk melanjutkan.');
-    }
   } catch (err) {
     box.innerHTML = `
       ${logo}
@@ -1199,14 +1452,265 @@ async function renderPublicQrPage(cleanId, publicToken) {
   }
 }
 
+// ------------------------------------------------------------------
+// REVISI v12: LANDING QR PUBLIK (tanpa login)
+//   Cek Kondisi  -> rincian kondisi unit (hanya baca)
+//   Lapor Kendala & Mutasi -> pilih "Rusak" atau "Pindah Lokasi" -> kirim ke action publik `publicReport`
+// ------------------------------------------------------------------
+
+const PQ_PELAPOR_KEY = 'aams_pelapor';       // nama pelapor diingat di perangkat (opsional, bukan data sensitif)
+const PQ_MANUAL_LOC = '__manual__';
+let pqSending = false;                        // cegah kirim ganda
+
+function pqEmpty_(text) { return `<span class="pq-empty">${esc(text || 'Belum diisi')}</span>`; }
+
+function pqVal_(v, emptyText) {
+  const t = String(v === undefined || v === null ? '' : v).trim();
+  return t ? esc(t) : pqEmpty_(emptyText);
+}
+
+// Kelayakan pakai dari kondisi + status operasional (nilai di luar dugaan ditampilkan apa adanya).
+function pqReadiness_(a) {
+  const k = String(a.kondisi || '').trim();
+  const s = String(a.status_operasional || '').trim();
+  if (!k && !s) return { label: 'Belum ada data kondisi', cls: 'badge-warn', hint: '' };
+  if (/^rusak/i.test(k)) return { label: 'Rusak — jangan dipakai', cls: 'badge-danger', hint: s ? 'Status: ' + s : '' };
+  if (/perbaikan/i.test(s)) return { label: 'Dalam perbaikan — belum siap pakai', cls: 'badge-danger', hint: k ? 'Kondisi: ' + k : '' };
+  if (/dipinjam/i.test(s)) return { label: 'Sedang dipinjam', cls: 'badge-warn', hint: k ? 'Kondisi: ' + k : '' };
+  if (k === 'Baik' && (!s || /tersedia/i.test(s))) return { label: 'Baik / Siap Pakai', cls: 'badge-success', hint: s ? 'Status: ' + s : '' };
+  return { label: [k, s].filter(Boolean).join(' · '), cls: 'badge-warn', hint: '' };
+}
+
+function pqSection_(title, rowsHtml) {
+  return `<h4 class="pq-sec">${esc(title)}</h4><div class="pq-list">${rowsHtml}</div>`;
+}
+
 function handlePublicAction_(action) {
   if (!publicQrCtx || !Object.prototype.hasOwnProperty.call(QR_ACTIONS, action)) return;
-  if (!saveReturnTo_(publicQrCtx.assetId, action)) {
-    showToast('Kode alat tidak valid.', 'error');
-    return;
-  }
-  if (hasSession_()) enterAppFromPublic_('');
-  else openQuickLogin_(action);
+  if (pqSending) return;
+  document.querySelectorAll('#publicQrContent [data-qr-action]').forEach(b => {
+    b.setAttribute('aria-pressed', b.getAttribute('data-qr-action') === action ? 'true' : 'false');
+  });
+  if (action === 'cek') pqRenderCek_();
+  else pqRenderLaporMenu_();
+}
+
+function pqShowPanel_(html) {
+  const panel = document.getElementById('pqPanel');
+  if (!panel) return null;
+  panel.innerHTML = html;
+  panel.classList.remove('hidden');
+  try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { /* browser lama */ }
+  return panel;
+}
+
+// ---------- Cek Kondisi ----------
+function pqRenderCek_() {
+  const a = publicQrCtx.asset;
+  const ready = pqReadiness_(a);
+  const lastCal = fmtDateId_(a.tanggal_kalibrasi_terakhir);
+  const catatan = stripLegacyBuilding_(a.catatan);
+  const history = Array.isArray(a.riwayat) ? a.riwayat : [];
+
+  const historyHtml = history.length
+    ? `<ul class="pq-history">${history.map(h => `
+        <li><span class="pq-h-date">${esc(fmtStampId_(h.tanggal) || '-')}</span>
+            <span class="pq-h-text"><strong>${esc(h.jenis || '')}</strong>${h.ringkas ? ' — ' + esc(h.ringkas) : ''}</span></li>`).join('')}</ul>`
+    : pqEmpty_('Belum ada riwayat tercatat.');
+
+  pqShowPanel_(`
+    <div class="pq-ready ${esc(ready.cls)}">
+      <span class="pq-ready-label">Kelayakan Pakai</span>
+      <strong>${esc(ready.label)}</strong>
+      ${ready.hint ? `<small>${esc(ready.hint)}</small>` : ''}
+    </div>
+    ${pqSection_('Identitas Unit', [
+      pqRow_('Kode Aset', `<span class="pq-mono">${esc(publicQrCtx.assetId)}</span>${a.nomor_inventaris ? `<small>No. Inventaris: ${esc(a.nomor_inventaris)}</small>` : ''}`),
+      pqRow_('Nama Alat', pqVal_(a.nama_alat)),
+      pqRow_('Nomor Seri (SN)', pqVal_(a.nomor_seri)),
+      pqRow_('Lokasi Aktif', pqVal_(stripLegacyBuilding_(a.lokasi))),
+      pqRow_('Kategori', pqVal_(a.kategori))
+    ].join(''))}
+    ${pqSection_('Kondisi', [
+      pqRow_('Kondisi', a.kondisi ? conditionBadgeHtml_(a.kondisi) : pqEmpty_()),
+      pqRow_('Status Operasional', pqVal_(a.status_operasional))
+    ].join(''))}
+    ${pqSection_('Pemeliharaan & Kalibrasi', [
+      pqRow_('Kalibrasi Terakhir', lastCal ? esc(lastCal) : pqEmpty_('Belum ada data kalibrasi')),
+      pqRow_('Jadwal Berikutnya', calibrationCellHtml_(a.tanggal_kalibrasi_berikutnya, a.status_kalibrasi)),
+      pqRow_('Pengecekan Terakhir', lastCheckCellHtml_(a))
+    ].join(''))}
+    <h4 class="pq-sec">Catatan &amp; Riwayat Singkat</h4>
+    <div class="pq-notes">
+      ${catatan ? `<p class="pq-note-text">${esc(catatan)}</p>` : `<p class="pq-note-text">${pqEmpty_('Tidak ada catatan tambahan.')}</p>`}
+      ${historyHtml}
+    </div>
+  `);
+}
+
+// ---------- Lapor Kendala & Mutasi ----------
+function pqRenderLaporMenu_() {
+  const panel = pqShowPanel_(`
+    <p class="pq-panel-title">Pilih jenis laporan</p>
+    <div class="pq-choice-grid">
+      <button type="button" class="pq-choice pq-choice-danger" data-pq-choice="rusak"><strong>Rusak</strong><small>Laporkan kerusakan alat ini</small></button>
+      <button type="button" class="pq-choice pq-choice-info" data-pq-choice="pindah"><strong>Pindah Lokasi</strong><small>Catat alat dipindah ke lokasi lain</small></button>
+    </div>
+  `);
+  panel.querySelector('[data-pq-choice="rusak"]').addEventListener('click', pqRenderRusakForm_);
+  panel.querySelector('[data-pq-choice="pindah"]').addEventListener('click', pqRenderPindahForm_);
+}
+
+function pqRememberedName_() {
+  try { return localStorage.getItem(PQ_PELAPOR_KEY) || ''; } catch (_) { return ''; }
+}
+
+function pqStatus_(box, type, text) {
+  if (!box) return;
+  if (!type) { box.className = 'pq-status hidden'; box.textContent = ''; return; }
+  box.className = 'pq-status pq-status-' + type;
+  box.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  box.innerHTML = (type === 'loading' ? '<span class="spinner"></span> ' : '') + esc(text);
+}
+
+const PQ_PELAPOR_FIELD = () => `
+  <div class="form-group"><label for="pqPelapor">Nama Pelapor *</label>
+    <input type="text" id="pqPelapor" name="pelapor" maxlength="100" required autocomplete="name" value="${esc(pqRememberedName_())}" placeholder="Nama Anda" /></div>`;
+
+function pqRenderRusakForm_() {
+  const panel = pqShowPanel_(`
+    <form id="pqFormRusak" class="pq-form" autocomplete="off">
+      <p class="pq-panel-title">Laporan: Rusak</p>
+      ${PQ_PELAPOR_FIELD()}
+      <div class="form-group"><label for="pqCatatan">Detail Kerusakan *</label>
+        <textarea id="pqCatatan" name="catatan" maxlength="500" rows="4" required placeholder="Contoh: layar mati, alarm terus berbunyi, baterai tidak mengisi"></textarea></div>
+      <div id="pqMediaSlot"></div>
+      <div class="pq-status hidden"></div>
+      <div class="pq-form-actions">
+        <button type="submit" class="pq-btn pq-btn-danger">Kirim Laporan Rusak</button>
+        <button type="button" class="pq-btn pq-btn-secondary" id="pqBack">Kembali</button>
+      </div>
+    </form>
+  `);
+  const form = panel.querySelector('#pqFormRusak');
+  panel.querySelector('#pqBack').addEventListener('click', () => { if (!pqSending) pqRenderLaporMenu_(); });
+  // Foto/video ringkas: memakai media-client.js (validasi + kompres) bila tersedia.
+  const mediaCtl = window.AAMSMedia ? AAMSMedia.mount(panel.querySelector('#pqMediaSlot')) : null;
+  pqBindSubmit_(form, mediaCtl, fd => ({ aksi: 'Rusak', pelapor: fd.pelapor, catatan: fd.catatan }));
+}
+
+function pqRenderPindahForm_() {
+  const a = publicQrCtx.asset;
+  const asal = stripLegacyBuilding_(a.lokasi) || '-';
+  const choices = publicQrCtx.locations
+    .filter(l => String(l.location_id) !== String(a.lokasi_id))
+    .map(l => ({ v: l.location_id, l: stripLegacyBuilding_(l.nama_lokasi) }));
+  const options = optionsHtml(choices, '', '-- Pilih lokasi tujuan --') +
+    `<option value="${PQ_MANUAL_LOC}">Lokasi lain (ketik manual)</option>`;
+
+  const panel = pqShowPanel_(`
+    <form id="pqFormPindah" class="pq-form" autocomplete="off">
+      <p class="pq-panel-title">Laporan: Pindah Lokasi</p>
+      <div class="form-group"><label>Lokasi Asal</label><div class="pq-readonly">${esc(asal)}</div></div>
+      <div class="form-group"><label for="pqTujuan">Lokasi Tujuan Baru *</label>
+        <select id="pqTujuan" name="lokasi_tujuan_id" required>${options}</select></div>
+      <div class="form-group hidden" id="pqManualWrap"><label for="pqManual">Nama Lokasi Baru *</label>
+        <input type="text" id="pqManual" name="lokasi_manual" maxlength="100" placeholder="Ketik nama lokasi" />
+        <small class="text-muted">Lokasi yang belum terdaftar tidak langsung mengubah data alat; permintaan akan diverifikasi admin.</small></div>
+      ${PQ_PELAPOR_FIELD()}
+      <div class="form-group"><label for="pqCatatan">Catatan Mutasi (opsional)</label>
+        <textarea id="pqCatatan" name="catatan" maxlength="500" rows="3" placeholder="Contoh: dipinjam untuk operasi cito"></textarea></div>
+      <div class="pq-status hidden"></div>
+      <div class="pq-form-actions">
+        <button type="submit" class="pq-btn pq-btn-primary">Kirim Perpindahan</button>
+        <button type="button" class="pq-btn pq-btn-secondary" id="pqBack">Kembali</button>
+      </div>
+    </form>
+  `);
+  const form = panel.querySelector('#pqFormPindah');
+  panel.querySelector('#pqBack').addEventListener('click', () => { if (!pqSending) pqRenderLaporMenu_(); });
+  const sel = panel.querySelector('#pqTujuan');
+  const manualWrap = panel.querySelector('#pqManualWrap');
+  const manualInp = panel.querySelector('#pqManual');
+  sel.addEventListener('change', () => {
+    const isManual = sel.value === PQ_MANUAL_LOC;
+    manualWrap.classList.toggle('hidden', !isManual);
+    manualInp.required = isManual;
+    if (isManual) manualInp.focus();
+  });
+  pqBindSubmit_(form, null, fd => {
+    const isManual = fd.lokasi_tujuan_id === PQ_MANUAL_LOC;
+    if (isManual && !fd.lokasi_manual) return 'Nama lokasi baru wajib diisi.';
+    return {
+      aksi: 'Pindah Lokasi',
+      pelapor: fd.pelapor,
+      catatan: fd.catatan,
+      lokasi_tujuan_id: isManual ? '' : fd.lokasi_tujuan_id,
+      lokasi_manual: isManual ? fd.lokasi_manual : ''
+    };
+  });
+}
+
+// Pasang submit: build(fd) -> objek data, atau string pesan error. Status: loading / sukses / gagal.
+function pqBindSubmit_(form, mediaCtl, build) {
+  const statusBox = form.querySelector('.pq-status');
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (pqSending) { releaseBusyButtons(); return; }
+    const fd = Object.fromEntries(new FormData(form).entries());
+    Object.keys(fd).forEach(k => { if (typeof fd[k] === 'string') fd[k] = fd[k].trim(); });
+
+    const built = build(fd);
+    if (typeof built === 'string') {
+      pqStatus_(statusBox, 'error', built);
+      releaseBusyButtons();
+      return;
+    }
+    const data = built;
+    pqSending = true;
+    pqStatus_(statusBox, 'loading', 'Mengirim laporan, mohon tunggu...');
+    try {
+      if (mediaCtl) {
+        if (mediaCtl.isBusy()) {
+          pqStatus_(statusBox, 'error', 'Foto/video masih diproses atau dikompres. Tunggu hingga selesai lalu kirim lagi.');
+          return;
+        }
+        const media = await mediaCtl.getPayload();
+        if (media) data.media = media;
+      }
+      const res = await apiCall('publicReport', {
+        asset_id: publicQrCtx.assetId,
+        public_token: publicQrCtx.token,
+        data: data
+      });
+      if (!res || !res.success) {
+        pqStatus_(statusBox, 'error', (res && res.message) || 'Laporan gagal dikirim. Silakan coba lagi.');
+        return;
+      }
+      try { localStorage.setItem(PQ_PELAPOR_KEY, data.pelapor); } catch (_) { /* penyimpanan dinonaktifkan */ }
+      pqRenderDone_(res);
+    } catch (err) {
+      pqStatus_(statusBox, 'error', 'Tidak dapat terhubung ke server. Laporan BELUM terkirim. Periksa koneksi internet lalu tekan kirim lagi.');
+    } finally {
+      pqSending = false;
+      releaseBusyButtons();
+    }
+  });
+}
+
+function pqRenderDone_(res) {
+  const mediaBad = res.mediaStatus && ['rejected', 'drive_failed'].includes(res.mediaStatus);
+  const panel = pqShowPanel_(`
+    <div class="pq-done">
+      <div class="pq-done-icon" aria-hidden="true">✓</div>
+      <h3>Laporan Terkirim</h3>
+      <p>${esc(res.message || 'Laporan berhasil dicatat.')}</p>
+      <p class="pq-ref">${res.referensi ? 'No. referensi: <strong>' + esc(res.referensi) + '</strong>' : ''}${res.waktu ? '<br>' + esc(fmtStampId_(res.waktu)) : ''}</p>
+      ${mediaBad ? '<div class="pq-status pq-status-warn">Laporan tersimpan, tetapi lampiran foto/video tidak dapat diproses.</div>' : ''}
+      <button type="button" class="pq-btn pq-btn-primary" id="pqDoneBtn">Selesai</button>
+    </div>
+  `);
+  panel.querySelector('#pqDoneBtn').addEventListener('click', () => renderPublicQrPage(publicQrCtx.assetId, publicQrCtx.token));
 }
 
 // Dari kartu publik masuk ke aplikasi, lalu buka aset + aksi yang dipilih (bukan dashboard).

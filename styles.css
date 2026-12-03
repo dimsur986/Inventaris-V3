@@ -149,18 +149,80 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 .alert-item { padding: 10px 12px; border-radius: var(--radius-sm); border-left: 4px solid #F59E0B; background: var(--amber-soft); font-size: 13px; }
 .alert-item.danger { border-left-color: #DC2626; background: var(--red-soft); }
 
-/* ---------- QR LABEL ---------- */
-.qr-label-preview { display: flex; align-items: center; gap: 16px; border: 2px dashed #CBD5E1; padding: 16px; border-radius: var(--radius); background: #fff; margin-top: 10px; }
-/* TAHAP 3: nama alat panjang WAJIB tidak terpotong -> bungkus kata, jangan satu baris/ellipsis. */
-.qr-label-meta strong { display: block; font-size: 15px; color: var(--navy); white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
-.qr-label-meta span { display: block; font-family: monospace; margin: 4px 0; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
-/* Quiet zone putih di sekeliling QR (>= 4 modul) supaya tetap terbaca scanner di pencahayaan
-   ruang operasi, mengikuti correctLevel 'M' + width 132px yang dipakai generateSelectedAssetQR(). */
-#qrCanvas { background: #fff; padding: 15px; display: inline-block; line-height: 0; flex-shrink: 0; }
-#qrPreviewBox::before {
-  content: 'Instalasi Anestesi'; display: block; font-weight: 700; font-size: 11px;
-  letter-spacing: .5px; text-transform: uppercase; color: var(--navy); margin-bottom: 6px;
+/* ---------- KARTU LABEL QR ---------- */
+/* Ukuran dalam mm supaya tampilan layar = hasil cetak. Kartu 92,5 x 50 mm: 2 kolom x 5 baris
+   muat tepat di area cetak A4 (margin 10 mm). Seluruh isi dibatasi ukuran tetap sehingga tidak
+   ada elemen yang meluber atau menabrak garis border. */
+.lbl-card {
+  box-sizing: border-box; height: 50mm; display: flex; flex-direction: column; overflow: hidden;
+  border: .35mm solid var(--navy); border-radius: 2.5mm; background: #fff; color: #111827;
+  break-inside: avoid; page-break-inside: avoid;
 }
+/* Header tanpa latar warna (hanya border navy): tetap terbaca walau opsi "Background graphics" mati di dialog cetak. */
+.lbl-head {
+  flex: 0 0 7mm; display: flex; align-items: center; gap: 2mm; padding: 0 3mm;
+  border-bottom: .35mm solid var(--navy); color: var(--navy);
+  font-size: 7.5pt; font-weight: 700; letter-spacing: .06em; white-space: nowrap;
+}
+.lbl-logo { height: 4.6mm; width: auto; flex: none; }
+.lbl-body { flex: 1; min-height: 0; display: flex; align-items: stretch; gap: 2.5mm; padding: 2.5mm; }
+/* Kolom QR: 38 mm persegi, padding putih 3,5 mm = quiet zone (>= 4 modul) di semua sisi. */
+.lbl-qr {
+  flex: 0 0 38mm; width: 38mm; height: 38mm; box-sizing: border-box; padding: 3.5mm; background: #fff;
+  display: flex; align-items: center; justify-content: center;
+}
+.lbl-qr img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+.lbl-qr-fail { font-size: 7pt; color: var(--red); text-align: center; }
+.lbl-info {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 1.4mm;
+  padding-left: 2.5mm; border-left: .2mm solid #CBD5E1;
+}
+.lbl-code { font-size: 15pt; font-weight: 800; line-height: 1.1; letter-spacing: .02em; color: var(--navy); overflow-wrap: anywhere; }
+.lbl-code-sm { font-size: 11pt; }
+.lbl-name {
+  font-size: 9.5pt; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.lbl-meta { font-size: 7.5pt; line-height: 1.35; color: #475569; }
+.lbl-meta div { overflow-wrap: anywhere; }
+
+/* Preview satu label di tab "QR Code & Scan" */
+#qrPreviewBox { margin-top: 10px; overflow-x: auto; }
+#qrPreviewBox .lbl-card { width: 92.5mm; }
+.qr-preview-empty { padding: 28px 12px; text-align: center; border: 2px dashed #CBD5E1; border-radius: var(--radius); }
+
+/* ---------- BAR PILIH & CETAK LABEL (Master Inventaris) ---------- */
+.print-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; margin-bottom: 12px; background: var(--blue-soft); border: 1px solid #CFE2F5; border-radius: var(--radius-sm);
+}
+.print-bar-info strong { display: block; color: var(--navy); }
+.print-bar-info span { font-size: 12.5px; color: var(--text-muted); }
+.data-table th.col-select, .data-table td.col-select { width: 40px; text-align: center; padding-left: 10px; padding-right: 6px; }
+.col-select input { width: 16px; height: 16px; padding: 0; cursor: pointer; accent-color: var(--teal); box-shadow: none; }
+.data-table tr.row-selected td { background: #F2F8FE; }
+
+/* ---------- PRATINJAU CETAK LABEL (layar) ---------- */
+body.lbl-open { overflow: hidden; }
+.lbl-overlay { position: fixed; inset: 0; z-index: 1200; display: flex; flex-direction: column; background: #DDE4EC; }
+.lbl-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 20px; background: #fff; border-bottom: 1px solid var(--border);
+}
+.lbl-toolbar-info strong { display: block; color: var(--navy); font-size: 16px; }
+.lbl-toolbar-info span { font-size: 13px; color: var(--text-muted); }
+.lbl-notes { display: flex; flex-direction: column; gap: 6px; padding: 10px 20px 0; }
+.lbl-note { font-size: 12.5px; color: var(--text-muted); }
+.lbl-note-warn { background: var(--amber-soft); color: var(--amber); padding: 8px 12px; border-radius: var(--radius-sm); font-weight: 600; }
+.lbl-stage { flex: 1; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 16px 20px 40px; }
+.lbl-progress { margin-top: 60px; color: var(--text-muted); }
+.lbl-pageno { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+.lbl-sheet { box-sizing: border-box; width: 210mm; min-height: 297mm; padding: 10mm; background: #fff; box-shadow: var(--shadow); }
+.lbl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5mm; }
+@media (max-width: 860px) { .lbl-page { zoom: .75; } }
+@media (max-width: 640px) { .lbl-page { zoom: .5; } .lbl-stage { padding: 12px 8px 32px; } .lbl-toolbar { padding: 10px 12px; } .lbl-notes { padding: 8px 12px 0; } }
+@media (max-width: 430px) { .lbl-page { zoom: .42; } }
+@media (max-width: 480px) { #qrPreviewBox .lbl-card { zoom: .8; } }
 
 /* ---------- MODAL ---------- */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(8, 43, 77, .55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
@@ -298,7 +360,6 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 .empty-row { text-align: center; color: var(--text-muted); padding: 20px; }
 .print-header { display: none; }
 #qrReader { min-height: 0; }
-.qr-label-meta small { color: var(--text-muted); }
 
 /* ---------- RESPONSIF ---------- */
 @media (max-width: 900px) {
@@ -321,7 +382,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 /* ---------- CETAK ---------- */
 @media print {
   body { background: #fff; }
-  .sidebar, .sidebar-overlay, .topbar, .toolbar, .filter-bar, .report-buttons, .pagination-bar, #toastContainer, .modal-backdrop { display: none !important; }
+  .sidebar, .sidebar-overlay, .topbar, .toolbar, .filter-bar, .print-bar, .col-select, .report-buttons, .pagination-bar, #toastContainer, .modal-backdrop { display: none !important; }
   .print-header { display: flex; align-items: center; gap: 16px; padding: 0 0 12px; margin-bottom: 16px; border-bottom: 2px solid var(--navy); }
   .print-header img { height: 48px; width: auto; }
   .print-header strong { display: block; font-size: 16px; color: var(--navy); }
@@ -329,24 +390,79 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
   .app-container { display: block; }
   .tab-panel { padding: 0; }
   .card, .kpi-card { box-shadow: none; break-inside: avoid; }
-  /* Cetak label QR: hanya label yang tampil, tanpa overlay layar lain (modal, sidebar, dst). */
-  body.print-qr * { visibility: hidden; }
-  body.print-qr #qrPreviewBox, body.print-qr #qrPreviewBox * { visibility: visible; }
-  body.print-qr {
-    background: #fff;   /* mencegah sisa warna backdrop modal tercetak sebagai blok abu-abu */
-  }
-  body.print-qr #qrPreviewBox {
-    position: absolute; left: 0; top: 0; margin: 0;
-    width: 60mm; height: 40mm; box-sizing: border-box;
-    /* overflow:visible (BUKAN hidden) -> nama alat panjang tetap tercetak utuh, melebihi 40mm
-       nominal bila perlu, daripada terpotong. Border tipis 1px: utuh di dalam area cetak @page
-       (margin:0, lihat printQrLabel() di app.js), tidak terpotong tepi kertas/printer. */
-    overflow: visible; border: 1px solid #000; background: #fff;
-    padding: 2mm; display: flex; flex-direction: column; justify-content: center;
-  }
-  body.print-qr #qrPreviewBox::before { font-size: 8.5px; margin-bottom: 1.5mm; }
-  body.print-qr .qr-label-preview { border: none; padding: 0; margin: 0; gap: 2mm; }
-  body.print-qr .qr-label-meta strong { font-size: 10px; }
-  body.print-qr .qr-label-meta span { font-size: 8px; margin: 1mm 0; }
-  body.print-qr #qrCanvas { padding: 1.5mm; }
+  /* Cetak label QR (A4): hanya #labelPrintRoot yang tampil. Elemen lain di <body> di-display:none
+     (bukan visibility:hidden) supaya tidak menyisakan ruang kosong / halaman kosong. */
+  body.print-labels > *:not(#labelPrintRoot) { display: none !important; }
+  body.print-labels { background: #fff; overflow: visible; height: auto; }
+  body.print-labels #labelPrintRoot { position: static; display: block; background: none; }
+  body.print-labels .lbl-toolbar,
+  body.print-labels .lbl-notes,
+  body.print-labels .lbl-pageno,
+  body.print-labels .lbl-progress { display: none !important; }
+  body.print-labels .lbl-stage { display: block; overflow: visible; padding: 0; }
+  body.print-labels .lbl-page { zoom: 1; break-after: page; page-break-after: always; }
+  body.print-labels .lbl-page:last-child { break-after: auto; page-break-after: auto; }
+  body.print-labels .lbl-sheet { width: auto; min-height: 0; padding: 0; box-shadow: none; }
+  body.print-labels .lbl-card { break-inside: avoid; page-break-inside: avoid; }
+}
+
+/* ---------- REVISI v7: LANDING QR PUBLIK (Cek Kondisi + Lapor Kendala & Mutasi) ---------- */
+.pq-btn-danger { background: var(--red); color: #fff; }
+.pq-btn-danger:hover { background: #991B1B; }
+.pq-btn[aria-pressed="true"] { box-shadow: 0 0 0 3px rgba(23, 105, 181, .28); }
+.pq-btn:disabled { opacity: .65; cursor: not-allowed; }
+.pq-empty { color: var(--text-muted); font-style: italic; font-weight: 400; }
+
+.pq-panel { margin-top: 18px; padding-top: 16px; border-top: 2px solid var(--border); text-align: left; }
+.pq-panel-title { font-size: 15px; font-weight: 800; color: var(--navy); margin-bottom: 12px; }
+.pq-sec { margin: 18px 0 4px; font-size: 12px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; color: var(--navy); }
+
+/* Kelayakan pakai: blok besar agar terbaca cepat di lapangan */
+.pq-ready { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border-radius: 12px; border: 2px solid transparent; }
+.pq-ready-label { font-size: 11.5px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; opacity: .8; }
+.pq-ready strong { font-size: 18px; line-height: 1.3; }
+.pq-ready small { font-size: 12.5px; opacity: .85; }
+.pq-ready.badge-success { background: var(--green-soft); color: var(--green); border-color: var(--green); }
+.pq-ready.badge-warn { background: var(--amber-soft); color: var(--amber); border-color: var(--amber); }
+.pq-ready.badge-danger { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+
+.pq-notes { border-top: 1px solid var(--border); padding-top: 10px; }
+.pq-note-text { font-size: 14px; line-height: 1.5; margin-bottom: 10px; }
+.pq-history { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.pq-history li { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.4; padding: 8px 10px; background: var(--bg); border-radius: 8px; }
+.pq-h-date { flex: 0 0 auto; min-width: 96px; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.pq-h-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+
+/* Pilihan Rusak / Pindah Lokasi */
+.pq-choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pq-choice { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 84px; padding: 14px 10px; background: #fff; border: 2px solid var(--border); border-radius: 12px; cursor: pointer; text-align: center; touch-action: manipulation; transition: border-color .12s, background .12s; }
+.pq-choice strong { font-size: 16px; }
+.pq-choice small { font-size: 12px; color: var(--text-muted); line-height: 1.35; }
+.pq-choice-danger strong { color: var(--red); }
+.pq-choice-info strong { color: var(--blue); }
+.pq-choice-danger:hover { border-color: var(--red); background: var(--red-soft); }
+.pq-choice-info:hover { border-color: var(--blue); background: var(--blue-soft); }
+
+/* Form laporan */
+.pq-form .form-group input, .pq-form .form-group select, .pq-form .form-group textarea { width: 100%; font-size: 16px; }   /* 16px: cegah zoom otomatis iOS */
+.pq-readonly { padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.pq-form-actions { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 14px; }
+
+/* Status kirim: loading / sukses / gagal */
+.pq-status { margin-top: 12px; padding: 11px 13px; border-radius: 10px; font-size: 13.5px; line-height: 1.45; font-weight: 600; }
+.pq-status-loading { background: var(--blue-soft); color: var(--navy); }
+.pq-status-error { background: var(--red-soft); color: var(--red); }
+.pq-status-warn { background: var(--amber-soft); color: var(--amber); }
+.pq-status-success { background: var(--green-soft); color: var(--green); }
+
+.pq-done { text-align: center; padding: 6px 0 2px; }
+.pq-done-icon { width: 56px; height: 56px; margin: 0 auto 10px; border-radius: 50%; background: var(--green-soft); color: var(--green); font-size: 30px; line-height: 56px; font-weight: 800; }
+.pq-done h3 { margin-bottom: 6px; }
+.pq-ref { margin: 8px 0 14px; font-size: 12.5px; color: var(--text-muted); }
+.pq-done .pq-status { margin: 0 0 14px; text-align: left; }
+
+@media (max-width: 420px) {
+  .pq-choice-grid { grid-template-columns: 1fr; }
+  .pq-history li { flex-direction: column; gap: 2px; }
+  .pq-h-date { min-width: 0; }
 }
