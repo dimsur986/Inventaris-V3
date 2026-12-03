@@ -56,7 +56,12 @@ function showToast(message, type = 'success', duration = 4000) {
 }
 
 function notify(res) {
-  showToast(res.message || (res.success ? 'Berhasil.' : 'Terjadi kesalahan.'), res.success ? 'success' : 'error');
+  // Data tersimpan tetapi WhatsApp/media bermasalah -> tampil sebagai peringatan (bukan sukses penuh).
+  const waProblem = res.success && (res.waSent === false || (res.mediaStatus && ['rejected', 'drive_failed'].includes(res.mediaStatus)));
+  const type = !res.success ? 'error' : (waProblem ? 'warning' : 'success');
+  let msg = res.message || (res.success ? 'Berhasil.' : 'Terjadi kesalahan.');
+  if (res.success && res.waSent === true) msg += ' Notifikasi WhatsApp terkirim.';
+  showToast(msg, type, waProblem ? 9000 : 4000);
 }
 
 function setLoading(btn, on, text) {
@@ -938,7 +943,7 @@ function bindForm(formId, action, build) {
     Object.keys(fd).forEach(k => { if (typeof fd[k] === 'string') fd[k] = fd[k].trim(); });
     const showErr = msg => { errBox.textContent = msg; errBox.classList.remove('hidden'); releaseBusyButtons(); };
     try {
-      const payload = build ? build(fd) : { data: fd };
+      const payload = build ? await build(fd) : { data: fd };
       if (payload === null) { releaseBusyButtons(); return; }   // build sudah menampilkan error
       const res = await apiCall(action, payload);
       if (!res.success) {
@@ -1111,10 +1116,30 @@ function openMaintenanceModal() {
       ${field('Biaya (Rp)', 'biaya_perbaikan', { type: 'number', attrs: 'min="0" step="any"' })}
       ${field('Tanggal Selesai', 'tanggal_selesai', { type: 'date' })}
     </div>
-    ${field('URL Dokumentasi', 'dokumentasi_url', { type: 'url' })}
+    <div class="form-row">
+      ${selectField('Shift', 'shift', optionsHtml(['Pagi', 'Siang', 'Malam'].map(k => ({ v: k, l: k })), '', '-- Tidak diisi --'))}
+      ${selectField('Status Kesiapan (WhatsApp)', 'status_kesiapan', optionsHtml(['SIAP PAKAI', 'PERLU PERHATIAN', 'STOP PAKAI'].map(k => ({ v: k, l: k })), '', 'Otomatis dari kondisi alat'))}
+    </div>
+    <div id="mntMediaSlot"></div>
+    ${field('URL Dokumentasi', 'dokumentasi_url', { type: 'url', hint: 'Opsional. Diabaikan bila foto/video diunggah di atas.' })}
   `;
   openModal('Laporan / Jadwal Maintenance', formShell('formMnt', body));
-  bindForm('formMnt', 'createMaintenance');
+  // Input foto/video (media-client.js): validasi video maks. 10 detik + kompres otomatis.
+  const mediaCtl = window.AAMSMedia ? AAMSMedia.mount(document.getElementById('mntMediaSlot')) : null;
+  bindForm('formMnt', 'createMaintenance', async fd => {
+    if (mediaCtl) {
+      if (mediaCtl.isBusy()) {
+        const box = document.querySelector('#formMnt .form-error');
+        box.textContent = 'Media masih diproses/dikompres. Tunggu hingga selesai.';
+        box.classList.remove('hidden');
+        return null;
+      }
+      const media = await mediaCtl.getPayload();
+      if (media) fd.media = media;
+    }
+    if (!fd.status_kesiapan) delete fd.status_kesiapan;
+    return { data: fd };
+  });
 }
 
 function openTransferModal() {
