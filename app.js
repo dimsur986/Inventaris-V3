@@ -4,7 +4,7 @@
  * Tahap 1: kartu ringkas QR publik, login cepat, returnTo (deep link aset + aksi)
  */
 
-const GAS_WEBAPP_URL = '[https://script.google.com/macros/s/AKfycbyOtvhJ5gdvCRerp6N0-VpF54LyRhQx3Lw3E7ZIW9Ff3brTdF253iDh9K2Qt947Xl27LA/exec](https://script.google.com/macros/s/AKfycbyOtvhJ5gdvCRerp6N0-VpF54LyRhQx3Lw3E7ZIW9Ff3brTdF253iDh9K2Qt947Xl27LA/exec)';
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzye27ka68PT4_qaB2iw2UQdM9eTkPRJyOOI7cAUjAq8yaxZojj2PxSoqnTiaol8xAj1A/exec';
 
 let STATE = {
   token: localStorage.getItem('aams_token') || '',
