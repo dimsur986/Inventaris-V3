@@ -27,10 +27,20 @@
 
 const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycby7B11O0sqY-0abUydmlgxeinWD1o3mFNPyC9E_dQtt2_Q3WFtb23-AvRIm0Nlm9B_xKQ/exec';
 
+const API_TIMEOUT_MS = 90000;   // batas tunggu satu request ke Apps Script (upload media bisa lama)
+
+// Baca localStorage dengan aman: data rusak / penyimpanan diblokir tidak boleh mematikan seluruh aplikasi.
+function storedGet_(key) {
+  try { return localStorage.getItem(key); } catch (_) { return null; }
+}
+function storedJson_(key) {
+  try { return JSON.parse(storedGet_(key) || 'null'); } catch (_) { return null; }
+}
+
 let STATE = {
-  token: localStorage.getItem('aams_token') || '',
-  user: JSON.parse(localStorage.getItem('aams_user') || 'null'),
-  mustChangePassword: localStorage.getItem('aams_must_change_pw') === '1',
+  token: storedGet_('aams_token') || '',
+  user: storedJson_('aams_user'),
+  mustChangePassword: storedGet_('aams_must_change_pw') === '1',
   data: {
     locations: [],
     categories: [],
@@ -318,12 +328,30 @@ async function apiCall(action, payload = {}) {
   }
 
   try {
-    const res = await fetch(GAS_WEBAPP_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, token: STATE.token, ...payload })
-    });
-    const json = await res.json();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
+    let res, raw;
+    try {
+      res = await fetch(GAS_WEBAPP_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action, token: STATE.token, ...payload }),
+        signal: ctrl.signal
+      });
+      raw = await res.text();
+    } finally {
+      clearTimeout(timer);
+    }
+    let json;
+    try {
+      json = JSON.parse(raw);
+    } catch (_) {
+      // Biasanya halaman login Google / halaman error: Web App belum "Anyone" atau URL /exec salah.
+      const e = new Error('Respons server bukan JSON.');
+      e.code = 'NON_JSON';
+      e.httpStatus = res.status;
+      throw e;
+    }
     if (indicator) {
       indicator.textContent = 'Tersinkronisasi';
       indicator.className = 'badge badge-success';
@@ -382,7 +410,13 @@ async function handleLogin(e) {
       loadAllData().then(ok => { if (ok) resumeReturnTo_(); });
     }
   } catch (err) {
-    errBox.textContent = 'Tidak dapat terhubung ke server Apps Script. Periksa URL Web App.';
+    if (err && err.code === 'NON_JSON') {
+      errBox.textContent = 'Server membalas dengan halaman, bukan data. Pastikan Web App di-deploy dengan akses "Anyone", memakai versi terbaru, dan GAS_WEBAPP_URL berakhiran /exec.';
+    } else if (err && err.name === 'AbortError') {
+      errBox.textContent = 'Server terlalu lama merespons. Coba lagi beberapa saat.';
+    } else {
+      errBox.textContent = 'Tidak dapat terhubung ke server Apps Script. Periksa koneksi internet dan URL Web App.';
+    }
     errBox.classList.remove('hidden');
   }
 }
@@ -2746,3 +2780,94 @@ function printExportPdf() {
   w.focus();
   setTimeout(() => w.print(), 400);
 }
+
+// ==========================================
+// LIHAT PASSWORD (tombol mata di setiap kolom password)
+// ==========================================
+// Default tersembunyi. Klik ikon mata untuk menampilkan, klik lagi untuk menyembunyikan.
+// Berlaku otomatis untuk SEMUA input password, termasuk modal yang dibuat belakangan
+// (ganti password, tambah user, reset password, login cepat). Tidak mengubah nama/ID input.
+(function () {
+  'use strict';
+
+  var ICON_SHOW = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  var ICON_HIDE = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a19.8 19.8 0 0 1 5.06-5.94M9.9 4.24A10.9 10.9 0 0 1 12 4c7 0 11 7 11 7a19.9 19.9 0 0 1-3.17 4.19M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+  function injectStyle() {
+    if (document.getElementById('pwToggleStyle')) return;
+    var st = document.createElement('style');
+    st.id = 'pwToggleStyle';
+    st.textContent =
+      '.pw-wrap{position:relative;display:block;width:100%}' +
+      '.pw-wrap>input{padding-right:44px}' +
+      '.pw-toggle{position:absolute;top:50%;right:4px;transform:translateY(-50%);width:36px;height:36px;display:flex;align-items:center;justify-content:center;' +
+        'background:none;border:0;border-radius:8px;color:#64748B;cursor:pointer;padding:0}' +
+      '.pw-toggle:hover{color:#0B3C6B;background:rgba(11,60,107,.08)}' +
+      '.pw-toggle:focus-visible{outline:2px solid #0D9488;outline-offset:1px}' +
+      '.pw-toggle[aria-pressed="true"]{color:#0D9488}';
+    document.head.appendChild(st);
+  }
+
+  function setVisible(input, btn, visible) {
+    var start = input.selectionStart, end = input.selectionEnd;
+    input.type = visible ? 'text' : 'password';
+    btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+    btn.setAttribute('aria-label', visible ? 'Sembunyikan password' : 'Tampilkan password');
+    btn.title = visible ? 'Sembunyikan password' : 'Tampilkan password';
+    btn.innerHTML = visible ? ICON_HIDE : ICON_SHOW;
+    try { if (start !== null) input.setSelectionRange(start, end); } catch (_) { /* abaikan */ }
+  }
+
+  function enhance(input) {
+    if (!input || input.nodeName !== 'INPUT' || input.type !== 'password' || input.dataset.pwToggle === '1' || !input.parentNode) return;
+    input.dataset.pwToggle = '1';
+    // Cegah koreksi otomatis / huruf kapital otomatis HP mengubah apa yang diketik saat password terlihat.
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('spellcheck', 'false');
+
+    var wrap = document.createElement('div');
+    wrap.className = 'pw-wrap';
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pw-toggle';
+    wrap.appendChild(btn);
+    setVisible(input, btn, false);
+
+    // Jangan mencuri fokus dari kolom password saat tombol ditekan.
+    btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    btn.addEventListener('click', function () { setVisible(input, btn, input.type === 'password'); input.focus(); });
+
+    // Setelah form dikirim, sembunyikan lagi supaya password tidak tertinggal terlihat di layar.
+    var form = input.form;
+    if (form && form.dataset.pwHideBound !== '1') {
+      form.dataset.pwHideBound = '1';
+      form.addEventListener('submit', function () {
+        form.querySelectorAll('.pw-wrap').forEach(function (w) {
+          var i = w.querySelector('input'), b = w.querySelector('.pw-toggle');
+          if (i && b && i.type === 'text') setVisible(i, b, false);
+        });
+      });
+    }
+  }
+
+  function scan(root) {
+    if (!root || root.nodeType !== 1) return;
+    if (root.matches && root.matches('input[type="password"]')) enhance(root);
+    root.querySelectorAll('input[type="password"]').forEach(enhance);
+  }
+
+  function init() {
+    injectStyle();
+    scan(document.body);
+    new MutationObserver(function (muts) {
+      muts.forEach(function (m) { m.addedNodes.forEach(scan); });
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
