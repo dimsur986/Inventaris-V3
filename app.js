@@ -25,7 +25,7 @@
  *     Landing QR publik TIDAK diubah.
  */
 
-const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyP_gmr-mBkSTQ4DlBVJUFH3EFzPmj2A0aOp-J2N3riMyWHDekn3yJ59FTxd0hiR08ixw/exec';
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbwzoV2PZZNZyV4rpJHrlvOIHZT3-_rzKE4ipee-FQ-i4ZNDKp5vfLsQjcY0oFbghnXB/exec';
 
 let STATE = {
   token: localStorage.getItem('aams_token') || '',
