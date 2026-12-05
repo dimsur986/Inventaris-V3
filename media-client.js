@@ -8,8 +8,10 @@
  *   3) Saat submit (fungsi async):   if (mediaCtl.isBusy()) { alert('Tunggu kompres selesai.'); return; }
  *                                    data.media = await mediaCtl.getPayload();   // null bila tidak ada media
  *
- * Aturan: video maks 10 detik (ditolak + peringatan bila lebih), foto target <= ~1,9 MB,
- * video target <= ~7,5 MB. Hasil dikirim sebagai { name, mime, size, duration_sec, base64 }.
+ * Aturan: video maks 10 detik (ditolak + peringatan bila lebih), foto target <= ~3,6 MB,
+ * video target <= ~3,6 MB (keduanya disamakan karena gateway WA — Fonnte — membatasi SEMUA
+ * jenis lampiran langsung maksimal 4 MB, bukan hanya foto atau hanya video).
+ * Hasil dikirim sebagai { name, mime, size, duration_sec, base64 }.
  * Catatan: kompres video dilakukan real-time (selama durasi video) dan tanpa suara.
  */
 (function () {
@@ -18,8 +20,8 @@
   var CFG = {
     MAX_VIDEO_SECONDS: 10,
     DURATION_TOLERANCE: 0.3,                 // toleransi pembulatan metadata
-    IMAGE_TARGET_BYTES: 1.9 * 1024 * 1024,   // batas aman kirim langsung foto (~2 MB)
-    VIDEO_TARGET_BYTES: 7.5 * 1024 * 1024,   // batas aman kirim langsung video (~8 MB)
+    IMAGE_TARGET_BYTES: 3.6 * 1024 * 1024,   // batas aman kirim langsung (gateway Fonnte: maks 4 MB semua jenis file)
+    VIDEO_TARGET_BYTES: 3.6 * 1024 * 1024,   // batas aman kirim langsung (gateway Fonnte: maks 4 MB semua jenis file)
     HARD_MAX_BYTES: 14 * 1024 * 1024,        // di atas ini ditolak (server menolak > 15 MB)
     IMAGE_MAX_EDGE: 1600,
     VIDEO_MAX_EDGE: 854,
@@ -180,7 +182,7 @@
         '<label>Bukti Foto / Video (opsional)</label>' +
         '<p class="am-hint">Durasi video <strong>maksimal 10 detik</strong>. ' +
         'Foto/video yang terlalu besar akan <strong>dikompres otomatis</strong> (video dikompres tanpa suara). ' +
-        'Target kirim langsung: foto ~1–2 MB, video ~5–8 MB; bila lebih besar, bukti dikirim sebagai tautan Google Drive.</p>' +
+        'Target kirim langsung: foto dan video sama-sama ~3–4 MB; bila lebih besar, bukti dikirim sebagai tautan Google Drive.</p>' +
         '<input type="file" class="am-input" accept="image/*,video/*" />' +
         '<div class="am-status" role="status" aria-live="polite"></div>' +
         '<div class="am-preview"></div>' +
@@ -234,7 +236,7 @@
           if (r.blob.size > CFG.HARD_MAX_BYTES) throw new Error('Foto terlalu besar meski sudah dikompres (' + fmtMB(r.blob.size) + ').');
           state.payload = { name: 'foto.jpg', mime: 'image/jpeg', size: r.blob.size, duration_sec: 0, base64: await readAsBase64(r.blob) };
           showPreview(r.blob, false);
-          var note = r.blob.size > CFG.IMAGE_TARGET_BYTES ? ' Ukuran di atas ~2 MB: akan dikirim sebagai tautan Drive.' : '';
+          var note = r.blob.size > CFG.IMAGE_TARGET_BYTES ? ' Ukuran di atas ~4 MB: akan dikirim sebagai tautan Drive.' : '';
           setStatus('Foto siap (' + fmtMB(r.blob.size) + ', dari ' + fmtMB(file.size) + ').' + note, 'ok');
           return;
         }
@@ -271,7 +273,7 @@
         state.payload = { name: 'video', mime: outBlob.type || 'video/mp4', size: outBlob.size, duration_sec: Math.round(outDur * 10) / 10, base64: await readAsBase64(outBlob) };
         showPreview(outBlob, true);
         var vnote = '';
-        if (outBlob.size > CFG.VIDEO_TARGET_BYTES) vnote = ' Ukuran di atas ~8 MB: akan dikirim sebagai tautan Drive.';
+        if (outBlob.size > CFG.VIDEO_TARGET_BYTES) vnote = ' Ukuran di atas ~4 MB: akan dikirim sebagai tautan Drive.';
         else if ((outBlob.type || '').indexOf('mp4') === -1) vnote = ' Format ' + (outBlob.type || 'WebM') + ': WhatsApp biasanya tidak menerima, bukti dikirim sebagai tautan Drive.';
         setStatus('Video siap (' + outDur.toFixed(1) + ' dtk, ' + fmtMB(outBlob.size) + ').' + vnote, 'ok');
       } catch (err) {
