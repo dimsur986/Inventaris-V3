@@ -81,7 +81,6 @@ function showToast(message, type = 'success', duration = 4000) {
 }
 
 function notify(res) {
-  // Data tersimpan tetapi WhatsApp/media bermasalah -> tampil sebagai peringatan (bukan sukses penuh).
   const waProblem = res.success && (res.waSent === false || (res.mediaStatus && ['rejected', 'drive_failed'].includes(res.mediaStatus)));
   const type = !res.success ? 'error' : (waProblem ? 'warning' : 'success');
   let msg = res.message || (res.success ? 'Berhasil.' : 'Terjadi kesalahan.');
@@ -169,15 +168,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const qrToken = urlParams.get('t') || '';
 
   if (qrAssetId) {
-    // Halaman hasil scan QR = kartu ringkas publik. Layar login HARUS disembunyikan di sini:
-    // sebelumnya #loginScreen tampil secara default dan tidak pernah disembunyikan pada alur ?qr=,
-    // sehingga pengguna yang scan QR tertahan di halaman login.
     document.getElementById('loginScreen').classList.add('hidden');
     renderPublicQrPage(qrAssetId, qrToken);
     return;
   }
 
-  clearReturnTo_();   // returnTo hanya berlaku di halaman hasil scan
+  clearReturnTo_();
   ensureEventsBound_();
 
   if (STATE.token && STATE.user) {
@@ -192,7 +188,6 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-// bindEvents() hanya boleh berjalan sekali, baik dari alur normal maupun dari kartu QR publik (setelah login cepat).
 let eventsBound = false;
 function ensureEventsBound_() {
   if (eventsBound) return;
@@ -248,8 +243,10 @@ function bindEvents() {
   document.getElementById('btnOpenAddLoc').addEventListener('click', () => openLocationModal());
   document.getElementById('locAdminSearch').addEventListener('input', renderLocationsAdminTable);
 
+  bindTableActionDelegation_();
+
   document.getElementById('qrAssetSelect').addEventListener('change', generateSelectedAssetQR);
-  bindAssetPrintEvents();   // btnPrintQr + bar pilih/cetak label di Master Inventaris
+  bindAssetPrintEvents();
   window.addEventListener('afterprint', () => {
     document.body.classList.remove('print-labels');
     const pageStyle = document.getElementById('qrPrintPageSize');
@@ -261,6 +258,50 @@ function bindEvents() {
   });
   document.getElementById('btnStartScan').addEventListener('click', startQrScanner);
   document.getElementById('btnStopScan').addEventListener('click', stopQrScanner);
+}
+
+// Delegasi aksi baris tabel agar aman terhadap karakter khusus pada ID
+function bindTableActionDelegation_() {
+  document.querySelector('#assetsTable tbody').addEventListener('click', e => {
+    const btn = e.target.closest('[data-asset-act]');
+    if (!btn) return;
+    const id = btn.getAttribute('data-id') || '';
+    const act = btn.getAttribute('data-asset-act');
+    if (act === 'detail') openAssetDetailModal(id);
+    else if (act === 'edit') openAssetFormModal(id);
+    else if (act === 'delete') confirmDeleteAsset(id);
+  });
+
+  document.querySelector('#loansTable tbody').addEventListener('click', e => {
+    const btn = e.target.closest('[data-loan-return]');
+    if (!btn) return;
+    processReturnLoan(btn.getAttribute('data-loan-return') || '');
+  });
+
+  document.querySelector('#requirementsTable tbody').addEventListener('click', e => {
+    const btn = e.target.closest('[data-req-delete]');
+    if (!btn) return;
+    confirmDeleteRequirement(btn.getAttribute('data-req-delete') || '');
+  });
+
+  document.querySelector('#usersTable tbody').addEventListener('click', e => {
+    const btn = e.target.closest('[data-user-act]');
+    if (!btn) return;
+    const id = btn.getAttribute('data-id') || '';
+    const act = btn.getAttribute('data-user-act');
+    if (act === 'reset') openResetPasswordModal(id);
+    else if (act === 'toggle') toggleUserStatus(id, btn.getAttribute('data-activate') === '1');
+    else if (act === 'remove') removeUserAccount(id);
+  });
+
+  document.querySelector('#locAdminTable tbody').addEventListener('click', e => {
+    const btn = e.target.closest('[data-loc-act]');
+    if (!btn) return;
+    const id = btn.getAttribute('data-id') || '';
+    const act = btn.getAttribute('data-loc-act');
+    if (act === 'edit') openLocationModal(id);
+    else if (act === 'remove') removeLocation(id);
+  });
 }
 
 // ==========================================
@@ -307,7 +348,6 @@ async function apiCall(action, payload = {}) {
   }
 }
 
-// Simpan hasil login ke STATE + localStorage (dipakai login biasa dan login cepat).
 function storeSession_(res) {
   STATE.token = res.token;
   STATE.user = res.user;
@@ -458,7 +498,7 @@ async function loadAllData(evt) {
     return false;
   }
   STATE.data = res.data;
-  if (res.data.me) {          // sinkronkan profil & role terbaru dari server
+  if (res.data.me) {
     STATE.user = res.data.me;
     localStorage.setItem('aams_user', JSON.stringify(STATE.user));
     showAppShell();
@@ -578,7 +618,6 @@ function renderDashboard() {
   document.getElementById('dashAlertsList').innerHTML = alerts.length ? alerts.join('') : '<p class="text-muted">Tidak ada peringatan kritis saat ini.</p>';
 }
 
-// Daftar alat sesuai filter aktif di Master Inventaris (dipakai tabel dan Cetak Semua).
 function getFilteredAssets() {
   const q = document.getElementById('assetSearch').value.toLowerCase();
   const catF = document.getElementById('assetFilterCategory').value;
@@ -621,9 +660,9 @@ function renderAssetsTable() {
       <td><span class="badge badge-info">${esc(a.status_operasional)}</span>${repairBadgesHtml_(a)}</td>
       <td>
         <div class="action-group">
-          <button class="btn btn-secondary btn-sm" onclick='openAssetDetailModal("${esc(a.asset_id)}")'>Detail</button>
-          ${can('updateAsset') ? `<button class="btn btn-primary btn-sm" onclick='openAssetFormModal("${esc(a.asset_id)}")'>Edit</button>` : ''}
-          ${can('deleteAsset') ? `<button class="btn btn-danger btn-sm" onclick='confirmDeleteAsset("${esc(a.asset_id)}")'>Hapus</button>` : ''}
+          <button type="button" class="btn btn-secondary btn-sm" data-asset-act="detail" data-id="${esc(a.asset_id)}">Detail</button>
+          ${can('updateAsset') ? `<button type="button" class="btn btn-primary btn-sm" data-asset-act="edit" data-id="${esc(a.asset_id)}">Edit</button>` : ''}
+          ${can('deleteAsset') ? `<button type="button" class="btn btn-danger btn-sm" data-asset-act="delete" data-id="${esc(a.asset_id)}">Hapus</button>` : ''}
         </div>
       </td>
     </tr>
@@ -632,17 +671,17 @@ function renderAssetsTable() {
   document.getElementById('assetsPagination').innerHTML = `
     <span>Menampilkan ${paged.length} dari ${filtered.length} alat</span>
     <div>
-      <button class="btn btn-secondary btn-sm" ${STATE.assetPage <= 1 ? 'disabled' : ''} onclick="changeAssetPage(-1)">Sebelumnya</button>
+      <button type="button" class="btn btn-secondary btn-sm" ${STATE.assetPage <= 1 ? 'disabled' : ''} onclick="changeAssetPage(-1)">Sebelumnya</button>
       <span style="margin: 0 8px;">Hal ${STATE.assetPage} / ${totalPages}</span>
-      <button class="btn btn-secondary btn-sm" ${STATE.assetPage >= totalPages ? 'disabled' : ''} onclick="changeAssetPage(1)">Berikutnya</button>
+      <button type="button" class="btn btn-secondary btn-sm" ${STATE.assetPage >= totalPages ? 'disabled' : ''} onclick="changeAssetPage(1)">Berikutnya</button>
     </div>
   `;
   updateAssetSelectionUi();
 }
 
-// ------------------------------------------------------------------
-// HAPUS ALAT (dialog konfirmasi -> API deleteAsset -> state -> render ulang)
-// ------------------------------------------------------------------
+// ==========================================
+// HAPUS ALAT
+// ==========================================
 
 function confirmDeleteAsset(assetId) {
   if (!can('deleteAsset')) return showToast('Anda tidak memiliki hak akses untuk menghapus alat.', 'error');
@@ -694,13 +733,10 @@ async function executeDeleteAsset(assetId, btn) {
   }
 }
 
-// Buang alat dari STATE lalu render ulang semua tampilan yang bergantung padanya,
-// tanpa mereset filter, halaman, maupun lokasi terpilih milik pengguna.
 function removeAssetFromState_(assetId) {
   STATE.data.assets = STATE.data.assets.filter(x => x.asset_id !== assetId);
   STATE.selectedAssets.delete(assetId);
 
-  // Dropdown generator QR (hanya opsi ini; filter lain jangan disentuh)
   const qrSel = document.getElementById('qrAssetSelect');
   if (qrSel) {
     const wasSelected = qrSel.value === assetId;
@@ -711,11 +747,11 @@ function removeAssetFromState_(assetId) {
   const selectedLoc = document.querySelector('.loc-card.selected');
   const selectedLocId = selectedLoc ? selectedLoc.dataset.loc : '';
 
-  renderDashboard();            // KPI + grafik + peringatan
-  renderAssetsTable();          // tabel (halaman otomatis disesuaikan bila kosong)
+  renderDashboard();
+  renderAssetsTable();
   renderLocationsView();
   if (selectedLocId && STATE.data.locations.some(l => l.location_id === selectedLocId)) selectLocationCard(selectedLocId);
-  renderLocationsAdminTable();  // jumlah alat per lokasi
+  renderLocationsAdminTable();
 }
 
 function changeAssetPage(delta) {
@@ -723,8 +759,6 @@ function changeAssetPage(delta) {
   renderAssetsTable();
 }
 
-// Referensi gedung/lantai lama dihapus dari seluruh tampilan. Subjudul kartu lokasi hanya memakai
-// keterangan/deskripsi lokasi (bila ada) setelah dibersihkan dari sisa teks lama.
 const LEGACY_BUILDING_RE = /Gedung\s+Bedah\s+Sentral(?:\s+Lantai\s*2)?/gi;
 
 function stripLegacyBuilding_(text) {
@@ -821,7 +855,7 @@ function renderLoansTable() {
       <td>${esc(l.tanggal_pinjam)}</td>
       <td>${esc(l.rencana_kembali || '-')}</td>
       <td><span class="badge ${l.status_peminjaman === 'Dikembalikan' ? 'badge-success' : 'badge-warn'}">${esc(l.status_peminjaman)}</span></td>
-      <td>${l.status_peminjaman === 'Dipinjam' && can('returnLoan') ? `<button class="btn btn-primary btn-sm" onclick="processReturnLoan('${esc(l.loan_id)}')">Kembalikan</button>` : '-'}</td>
+      <td>${l.status_peminjaman === 'Dipinjam' && can('returnLoan') ? `<button type="button" class="btn btn-primary btn-sm" data-loan-return="${esc(l.loan_id)}">Kembalikan</button>` : '-'}</td>
     </tr>
   `).join('');
 }
@@ -848,26 +882,43 @@ function safeReqNum_(val, fallback = 0) {
 }
 
 function renderRequirementsTable() {
-  document.querySelector('#requirementsTable tbody').innerHTML = STATE.data.requirements.map(r => {
-    const keb = safeReqNum_(r.jumlah_kebutuhan, 0);
-    const fisik = safeReqNum_(r.jumlah_fisik, 0);
-    const layak = safeReqNum_(r.jumlah_layak_tersedia, 0);
-    const kurang = Math.max(0, safeReqNum_(r.jumlah_kekurangan, keb - layak));
-    const locked = keb === 0 || String(r.status_approval || '').trim().toLowerCase() === 'disetujui';
+  const canDelReq = can('saveRequirement') || isAdmin();
+  document.querySelector('#requirementsTable tbody').innerHTML = STATE.data.requirements.length
+    ? STATE.data.requirements.map(r => {
+      const keb = safeReqNum_(r.jumlah_kebutuhan, 0);
+      const fisik = safeReqNum_(r.jumlah_fisik, 0);
+      const layak = safeReqNum_(r.jumlah_layak_tersedia, 0);
+      const kurang = Math.max(0, safeReqNum_(r.jumlah_kekurangan, keb - layak));
+      const locked = keb === 0 || String(r.status_approval || '').trim().toLowerCase() === 'disetujui';
+      const reqId = r.requirement_id || r.id || '';
 
-    return `
-      <tr>
-        <td>${esc(getLocationName(r.location_id))}</td>
-        <td><strong>${esc(r.nama_jenis_alat)}</strong></td>
-        <td>${esc(keb)}</td>
-        <td>${esc(fisik)}</td>
-        <td>${esc(layak)}</td>
-        <td><span class="badge ${kurang > 0 ? 'badge-danger' : 'badge-success'}">${esc(kurang)}</span></td>
-        <td>${esc(r.prioritas)}</td>
-        <td>${esc(r.status_approval)}${locked ? ' <span class="badge badge-info">Terkunci</span>' : ''}</td>
-      </tr>
-    `;
-  }).join('');
+      return `
+        <tr>
+          <td>${esc(getLocationName(r.location_id))}</td>
+          <td><strong>${esc(r.nama_jenis_alat)}</strong></td>
+          <td>${esc(keb)}</td>
+          <td>${esc(fisik)}</td>
+          <td>${esc(layak)}</td>
+          <td><span class="badge ${kurang > 0 ? 'badge-danger' : 'badge-success'}">${esc(kurang)}</span></td>
+          <td>${esc(r.prioritas)}</td>
+          <td>${esc(r.status_approval)}${locked ? ' <span class="badge badge-info">Terkunci</span>' : ''}</td>
+          <td>${canDelReq && reqId && !locked ? `<button type="button" class="btn btn-danger btn-sm" data-req-delete="${esc(reqId)}">Hapus</button>` : '-'}</td>
+        </tr>
+      `;
+    }).join('')
+    : '<tr><td colspan="9" class="empty-row">Belum ada data standar kebutuhan.</td></tr>';
+}
+
+async function confirmDeleteRequirement(reqId) {
+  if (!reqId) return;
+  if (!confirm('Hapus standar kebutuhan alat ini?')) return;
+  try {
+    const res = await apiCall('deleteRequirement', { data: { requirement_id: reqId } });
+    notify(res);
+    if (res.success) loadAllData();
+  } catch (err) {
+    showToast('Tidak dapat terhubung ke server.', 'error');
+  }
 }
 
 // ==========================================
@@ -883,7 +934,6 @@ function generateSelectedAssetQR() {
     return;
   }
   if (typeof QRCode === 'undefined') { showToast('Library QR Code belum termuat. Periksa koneksi internet.', 'error'); return; }
-  // Kartu yang sama persis dengan hasil cetak A4 (lihat buildLabelCard).
   box.innerHTML = buildLabelCard(asset, makeQrDataUrl(buildAssetScanUrl(asset)));
 }
 
@@ -921,7 +971,6 @@ function stopQrScanner() {
 
 let quickScanner = null;
 
-// Hentikan kamera scan cepat. Aman dipanggil berulang; mengembalikan Promise.
 function stopQuickScanner() {
   const sc = quickScanner;
   quickScanner = null;
@@ -952,7 +1001,6 @@ function openQuickReport() {
     stopQuickScanner().then(() => openMaintenanceModal(assetId));
   };
 
-  // --- Manual ---
   const findManual = raw => {
     const q = String(raw || '').trim().toLowerCase();
     if (!q) return { error: 'Ketik atau pilih alat terlebih dahulu.' };
@@ -975,7 +1023,6 @@ function openQuickReport() {
     if (e.key === 'Enter') { e.preventDefault(); submitManual(); }
   });
 
-  // --- Kamera ---
   if (typeof Html5Qrcode === 'undefined') { msg('Pemindai QR belum termuat. Gunakan isi manual di bawah.'); return; }
   let handled = false;
   quickScanner = new Html5Qrcode('quickScanReader');
@@ -999,21 +1046,16 @@ function openQuickReport() {
 // ==========================================
 // LABEL QR: KARTU, PILIH ALAT, PRATINJAU & CETAK A4
 // ==========================================
-// Tata letak cetak: A4 portrait, margin 10 mm -> area 190 x 277 mm.
-// Kartu 92,5 x 50 mm, 2 kolom (celah 5 mm) x 5 baris = 10 label per halaman (tinggi 270 mm).
-// Halaman disusun eksplisit per 10 label (bukan mengandalkan pemecahan grid oleh browser),
-// supaya satu kartu tidak pernah terpotong di antara dua halaman.
+
 const LABELS_PER_PAGE = 10;
-const LABEL_WARN_COUNT = 50;   // >= 50 label (5+ halaman A4): tampilkan peringatan ringan
-let labelRenderToken = 0;      // membatalkan render pratinjau yang sudah usang
+const LABEL_WARN_COUNT = 50;
+let labelRenderToken = 0;
 
 function buildAssetScanUrl(asset) {
   const tokenPart = asset.public_token ? `&t=${encodeURIComponent(asset.public_token)}` : '';
   return `${window.location.origin}${window.location.pathname}?qr=${encodeURIComponent(asset.asset_id)}${tokenPart}`;
 }
 
-// QR dibuat 512 px lalu diperkecil lewat CSS -> tetap tajam saat dicetak (ukuran tercetak ~31 mm).
-// correctLevel 'M' (bukan default 'H'): modul lebih sedikit untuk payload URL yang sama, jadi lebih mudah dipindai.
 function makeQrDataUrl(text, size = 512) {
   const tmp = document.createElement('div');
   tmp.style.cssText = 'position:fixed;left:-9999px;top:0;';
@@ -1029,8 +1071,6 @@ function makeQrDataUrl(text, size = 512) {
   }
 }
 
-// Kartu label horizontal: header tipis, kiri QR (quiet zone putih), kanan identitas aset.
-// Kode Aset = asset_id (BUKAN nomor inventaris).
 function buildLabelCard(asset, qrSrc) {
   const code = String(asset.asset_id || '');
   const name = asset.nama_alat || '-';
@@ -1057,13 +1097,10 @@ function buildLabelCard(asset, qrSrc) {
     </article>`;
 }
 
-// ---------- Pilih alat (checkbox) ----------
-
 function getSelectedAssets() {
   return STATE.data.assets.filter(a => STATE.selectedAssets.has(a.asset_id));
 }
 
-// Ringkasan filter aktif, mis. "lokasi OK 1" atau "semua alat".
 function describeAssetFilterScope() {
   const val = id => document.getElementById(id).value;
   const parts = [];
@@ -1103,7 +1140,6 @@ function bindAssetPrintEvents() {
 
   $('btnPrintQr').addEventListener('click', printQrLabel);
 
-  // Delegasi: tbody tetap sama walau isinya dirender ulang.
   document.querySelector('#assetsTable tbody').addEventListener('change', e => {
     const cb = e.target.closest ? e.target.closest('.asset-select') : null;
     if (!cb) return;
@@ -1134,8 +1170,6 @@ function bindAssetPrintEvents() {
   });
 }
 
-// ---------- Pratinjau cetak ----------
-
 function ensureLabelOverlay() {
   let root = document.getElementById('labelPrintRoot');
   if (root) return root;
@@ -1158,7 +1192,7 @@ function ensureLabelOverlay() {
     </div>
     <div class="lbl-notes" id="lblNotes"></div>
     <div class="lbl-stage" id="lblStage"></div>`;
-  document.body.appendChild(root);   // harus anak langsung <body>: aturan @media print menyembunyikan saudara-saudaranya
+  document.body.appendChild(root);
   root.querySelector('#lblBtnClose').addEventListener('click', closeLabelPreview);
   root.querySelector('#lblBtnPrint').addEventListener('click', printLabelSheets);
   return root;
@@ -1170,7 +1204,7 @@ function isLabelPreviewOpen() {
 }
 
 function closeLabelPreview() {
-  labelRenderToken++;   // hentikan render yang masih berjalan
+  labelRenderToken++;
   const root = document.getElementById('labelPrintRoot');
   if (root) root.classList.add('hidden');
   const stage = document.getElementById('lblStage');
@@ -1210,8 +1244,8 @@ async function openLabelPreview(assets, scopeText) {
     if ((i + 1) % 6 === 0 && i + 1 < total) {
       const prog = document.getElementById('lblProgress');
       if (prog) prog.textContent = `Menyiapkan label ${i + 1} / ${total}...`;
-      await new Promise(r => setTimeout(r, 0));   // beri napas ke UI
-      if (token !== labelRenderToken) return;     // pratinjau ditutup / diganti
+      await new Promise(r => setTimeout(r, 0));
+      if (token !== labelRenderToken) return;
     }
   }
   if (token !== labelRenderToken) return;
@@ -1231,8 +1265,6 @@ async function openLabelPreview(assets, scopeText) {
   printBtn.focus();
 }
 
-// @page disuntik lewat <style> dinamis (bukan statis di CSS) supaya cetak laporan lain
-// yang memakai ukuran kertas normal tidak ikut terpengaruh.
 function printLabelSheets() {
   let pageStyle = document.getElementById('qrPrintPageSize');
   if (!pageStyle) {
@@ -1245,7 +1277,6 @@ function printLabelSheets() {
   window.print();
 }
 
-// Tombol "Cetak Label QR" di tab QR: pratinjau A4 berisi satu label alat yang dipilih.
 function printQrLabel() {
   const assetId = document.getElementById('qrAssetSelect').value;
   const asset = assetId ? STATE.data.assets.find(a => a.asset_id === assetId) : null;
@@ -1279,17 +1310,17 @@ function handleScannedText(text) {
   }
 }
 
-// ------------------------------------------------------------------
-// KARTU RINGKAS PUBLIK (tanpa login) + LOGIN CEPAT + RETURN-TO
-// ------------------------------------------------------------------
+// ==========================================
+// KARTU RINGKAS PUBLIK + LOGIN CEPAT + RETURN-TO
+// ==========================================
 
 const RETURN_TO_KEY = 'aams_return_to';
-const RETURN_TO_TTL_MS = 10 * 60 * 1000;                              // returnTo kedaluwarsa 10 menit
-const QR_ACTIONS = { cek: 'Cek Kondisi', lapor: 'Lapor Kendala & Mutasi' };   // WHITELIST aksi yang boleh di-deep link
-const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,50}$/;                          // WHITELIST bentuk kode aset
+const RETURN_TO_TTL_MS = 10 * 60 * 1000;
+const QR_ACTIONS = { cek: 'Cek Kondisi', lapor: 'Lapor Kendala & Mutasi' };
+const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,50}$/;
 const BULAN_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
-let publicQrCtx = null;        // { assetId, token } untuk kartu yang sedang tampil
+let publicQrCtx = null;
 let quickLoginBound = false;
 
 function isValidReturnTo_(rt) {
@@ -1298,11 +1329,10 @@ function isValidReturnTo_(rt) {
     typeof rt.action === 'string' && Object.prototype.hasOwnProperty.call(QR_ACTIONS, rt.action);
 }
 
-// returnTo disimpan di sessionStorage (bukan di URL) dan HANYA berisi {asset_id, action, ts}.
 function saveReturnTo_(assetId, action) {
   const rt = { asset_id: assetId, action: action, ts: Date.now() };
   if (!isValidReturnTo_(rt)) return false;
-  try { sessionStorage.setItem(RETURN_TO_KEY, JSON.stringify(rt)); } catch (_) { /* penyimpanan dinonaktifkan */ }
+  try { sessionStorage.setItem(RETURN_TO_KEY, JSON.stringify(rt)); } catch (_) { /* abaikan */ }
   return true;
 }
 
@@ -1336,7 +1366,6 @@ function fmtStampId_(stamp) {
   return d ? d + (m[2] ? ', ' + m[2] + ' WIB' : '') : '';
 }
 
-// Selisih hari dari hari ini (negatif = sudah lewat).
 function daysUntilIso_(iso) {
   const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return null;
@@ -1346,8 +1375,6 @@ function daysUntilIso_(iso) {
   return Math.round((target - today) / 86400000);
 }
 
-// Status kalibrasi untuk kartu publik: badge status + tanggal berlaku sampai.
-// Dihitung dari tanggal kalibrasi berikutnya; bila tanggal tidak ada, memakai teks status dari server.
 function calibrationCellHtml_(iso, status) {
   const label = fmtDateId_(iso);
   const st = String(status || '').trim();
@@ -1364,7 +1391,6 @@ function calibrationCellHtml_(iso, status) {
   return `<span class="badge badge-success">Valid</span>${until}`;
 }
 
-// Satu baris label-nilai pada kartu publik (label kiri, nilai kanan).
 function pqRow_(label, valueHtml, extraCls) {
   return `<div class="pq-row${extraCls ? ' ' + extraCls : ''}"><span class="pq-label">${esc(label)}</span><span class="pq-value">${valueHtml}</span></div>`;
 }
@@ -1389,7 +1415,6 @@ function hasSession_() {
 function updatePublicSessionLine_() {
   const el = document.getElementById('pqSession');
   if (!el) return;
-  // REVISI v12: kartu terbuka untuk umum. Login hanya untuk petugas yang ingin masuk ke aplikasi penuh.
   if (hasSession_()) {
     el.innerHTML = `Masuk sebagai <strong>${esc(STATE.user.nama_lengkap || STATE.user.username || '-')}</strong> · <button type="button" class="pq-link" id="pqOpenApp">Buka aplikasi</button> · <button type="button" class="pq-link" id="pqLogout">Keluar</button>`;
     document.getElementById('pqOpenApp').addEventListener('click', () => enterAppFromPublic_(''));
@@ -1445,7 +1470,6 @@ async function renderPublicQrPage(cleanId, publicToken) {
       locations: Array.isArray(res.locations) ? res.locations : []
     };
 
-    // REVISI v12: bagian atas = identitas inti + dua tombol. Detail kondisi dan form dibuka di #pqPanel.
     box.innerHTML = `
       ${logo}
       <div class="brand-badge">AAMS RSUA • INSTALASI ANESTESI</div>
@@ -1477,15 +1501,9 @@ async function renderPublicQrPage(cleanId, publicToken) {
   }
 }
 
-// ------------------------------------------------------------------
-// REVISI v12: LANDING QR PUBLIK (tanpa login)
-//   Cek Kondisi  -> rincian kondisi unit (hanya baca)
-//   Lapor Kendala & Mutasi -> pilih "Rusak" atau "Pindah Lokasi" -> kirim ke action publik `publicReport`
-// ------------------------------------------------------------------
-
-const PQ_PELAPOR_KEY = 'aams_pelapor';       // nama pelapor diingat di perangkat (opsional, bukan data sensitif)
+const PQ_PELAPOR_KEY = 'aams_pelapor';
 const PQ_MANUAL_LOC = '__manual__';
-let pqSending = false;                        // cegah kirim ganda
+let pqSending = false;
 
 function pqEmpty_(text) { return `<span class="pq-empty">${esc(text || 'Belum diisi')}</span>`; }
 
@@ -1494,7 +1512,6 @@ function pqVal_(v, emptyText) {
   return t ? esc(t) : pqEmpty_(emptyText);
 }
 
-// Kelayakan pakai dari kondisi + status operasional (nilai di luar dugaan ditampilkan apa adanya).
 function pqReadiness_(a) {
   const k = String(a.kondisi || '').trim();
   const s = String(a.status_operasional || '').trim();
@@ -1525,11 +1542,10 @@ function pqShowPanel_(html) {
   if (!panel) return null;
   panel.innerHTML = html;
   panel.classList.remove('hidden');
-  try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { /* browser lama */ }
+  try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { /* abaikan */ }
   return panel;
 }
 
-// ---------- Cek Kondisi ----------
 function pqRenderCek_() {
   const a = publicQrCtx.asset;
   const ready = pqReadiness_(a);
@@ -1573,7 +1589,6 @@ function pqRenderCek_() {
   `);
 }
 
-// ---------- Lapor Kendala & Mutasi ----------
 function pqRenderLaporMenu_() {
   const panel = pqShowPanel_(`
     <p class="pq-panel-title">Pilih jenis laporan</p>
@@ -1619,7 +1634,6 @@ function pqRenderRusakForm_() {
   `);
   const form = panel.querySelector('#pqFormRusak');
   panel.querySelector('#pqBack').addEventListener('click', () => { if (!pqSending) pqRenderLaporMenu_(); });
-  // Foto/video ringkas: memakai media-client.js (validasi + kompres) bila tersedia.
   const mediaCtl = window.AAMSMedia ? AAMSMedia.mount(panel.querySelector('#pqMediaSlot')) : null;
   pqBindSubmit_(form, mediaCtl, fd => ({ aksi: 'Rusak', pelapor: fd.pelapor, catatan: fd.catatan }));
 }
@@ -1676,7 +1690,6 @@ function pqRenderPindahForm_() {
   });
 }
 
-// Pasang submit: build(fd) -> objek data, atau string pesan error. Status: loading / sukses / gagal.
 function pqBindSubmit_(form, mediaCtl, build) {
   const statusBox = form.querySelector('.pq-status');
   form.addEventListener('submit', async e => {
@@ -1712,7 +1725,7 @@ function pqBindSubmit_(form, mediaCtl, build) {
         pqStatus_(statusBox, 'error', (res && res.message) || 'Laporan gagal dikirim. Silakan coba lagi.');
         return;
       }
-      try { localStorage.setItem(PQ_PELAPOR_KEY, data.pelapor); } catch (_) { /* penyimpanan dinonaktifkan */ }
+      try { localStorage.setItem(PQ_PELAPOR_KEY, data.pelapor); } catch (_) { /* abaikan */ }
       pqRenderDone_(res);
     } catch (err) {
       pqStatus_(statusBox, 'error', 'Tidak dapat terhubung ke server. Laporan BELUM terkirim. Periksa koneksi internet lalu tekan kirim lagi.');
@@ -1738,7 +1751,6 @@ function pqRenderDone_(res) {
   panel.querySelector('#pqDoneBtn').addEventListener('click', () => renderPublicQrPage(publicQrCtx.assetId, publicQrCtx.token));
 }
 
-// Dari kartu publik masuk ke aplikasi, lalu buka aset + aksi yang dipilih (bukan dashboard).
 async function enterAppFromPublic_(prefetchedPassword) {
   ensureEventsBound_();
   document.getElementById('publicQrScreen').classList.add('hidden');
@@ -1747,7 +1759,7 @@ async function enterAppFromPublic_(prefetchedPassword) {
   if (STATE.mustChangePassword) {
     openChangePasswordModal(true, prefetchedPassword || '');
     showToast('Anda wajib mengganti password terlebih dahulu.', 'warning', 5000);
-    return;   // returnTo dilanjutkan setelah password diganti
+    return;
   }
   const ok = await loadAllData();
   if (ok) resumeReturnTo_();
@@ -1756,7 +1768,6 @@ async function enterAppFromPublic_(prefetchedPassword) {
 function resumeReturnTo_() {
   const rt = readReturnTo_();
   if (!rt) return;
-  // Hanya dilanjutkan bila halaman ini memang hasil scan aset yang sama.
   if (new URLSearchParams(window.location.search).get('qr') !== rt.asset_id) return;
   clearReturnTo_();
   if (!STATE.data.assets.some(a => a.asset_id === rt.asset_id)) {
@@ -1766,17 +1777,14 @@ function resumeReturnTo_() {
   openQuickAction_(rt.asset_id, rt.action);
 }
 
-// Pintu masuk tunggal aksi dari scan (returnTo Tahap 1). TAHAP 2: form aksi cepat 1-2 ketukan,
-// aset sudah terkunci dari assetId (tidak bisa diganti pengguna di form).
 function openQuickAction_(assetId, action) {
   openQuickActionForm_(assetId, action);
 }
 
-// ------------------------------------------------------------------
-// TAHAP 2: FORM AKSI CEPAT (preset tombol besar, 1-2 ketukan)
-// ------------------------------------------------------------------
+// ==========================================
+// FORM AKSI CEPAT
+// ==========================================
 
-// group 'cek' -> tombol "Cek Kondisi" di kartu publik; 'lapor'/'mutasi' -> tombol "Lapor Kendala / Mutasi".
 const QUICK_PRESETS_UI = [
   { key: 'baik',               label: 'Kondisi Baik / Siap Pakai', group: 'cek',    cls: 'qa-btn-good' },
   { key: 'baterai_lemah',      label: 'Baterai Lemah',             group: 'lapor',  cls: 'qa-btn-warn' },
@@ -1789,7 +1797,6 @@ function openQuickActionForm_(assetId, hintAction) {
   const asset = STATE.data.assets.find(a => a.asset_id === assetId);
   if (!asset) return showToast(`Alat ${assetId} tidak ditemukan atau sudah dinonaktifkan.`, 'warning');
 
-  // 'cek' -> hanya preset Kondisi Baik; 'lapor' -> preset bermasalah + Pindah Lokasi; selain itu semua.
   const wanted = hintAction === 'cek' ? ['cek'] : hintAction === 'lapor' ? ['lapor', 'mutasi'] : ['cek', 'lapor', 'mutasi'];
   const presets = QUICK_PRESETS_UI.filter(p => wanted.includes(p.group) && can(p.group === 'mutasi' ? 'createTransfer' : 'createMaintenance'));
   if (!presets.length) return showToast('Anda tidak memiliki hak akses untuk tindakan ini.', 'error');
@@ -1810,7 +1817,7 @@ function openQuickActionForm_(assetId, hintAction) {
 
   const form = document.getElementById('formQuick');
   const submitBtn = form.querySelector('button[type="submit"]');
-  submitBtn.disabled = true;   // aktif setelah preset dipilih
+  submitBtn.disabled = true;
   let mediaCtl = null;
 
   form.querySelectorAll('.qa-preset-btn').forEach(btn => {
@@ -1827,7 +1834,7 @@ function openQuickActionForm_(assetId, hintAction) {
       document.getElementById('qaLocWrap').classList.toggle('hidden', !isMutasi);
       form.elements.lokasi_tujuan_id.required = isMutasi;
       document.getElementById('qaMediaWrap').classList.toggle('hidden', !isLapor);
-      toggleRepairBlock_('qaRepairWrap', isLapor);   // v13: kendala -> alat masuk perbaikan
+      toggleRepairBlock_('qaRepairWrap', isLapor);
       if (isLapor && !mediaCtl && window.AAMSMedia) mediaCtl = AAMSMedia.mount(document.getElementById('qaMediaSlot'));
     });
   });
@@ -1851,8 +1858,6 @@ function openQuickActionForm_(assetId, hintAction) {
     return { data: fd };
   });
 }
-
-// ---------- Modal login cepat ----------
 
 function bindQuickLogin_() {
   if (quickLoginBound) return;
@@ -1916,16 +1921,11 @@ const esc = escapeHtml;
 
 const KONDISI_LIST = ['Baik', 'Rusak Ringan', 'Rusak Berat'];
 
-// ------------------------------------------------------------------
-// v13: STATUS PERBAIKAN -> opsi "Tunggu Respon" + Teknisi (teks manual)
-// ------------------------------------------------------------------
 const TUNGGU_RESPON_LABEL = 'Tunggu Respon';
 
-// Cocok untuk 'Dalam Perbaikan' (status alat) maupun 'Dalam perbaikan' (status maintenance), bukan 'Selesai diperbaiki'.
 function isPerbaikanStatus_(s) { return /dalam\s+perbaikan/i.test(String(s || '')); }
 function isTungguRespon_(v) { return /^(ya|true|1|on)$/i.test(String(v === undefined || v === null ? '' : v).trim()); }
 
-// Blok input (checkbox + teks). show=false -> disembunyikan lewat class "hidden" (diatur toggleRepairBlock_).
 function repairFieldsHtml_(wrapId, vals, show) {
   const v = vals || {};
   return `<div id="${wrapId}" class="repair-block${show ? '' : ' hidden'}">
@@ -1942,14 +1942,12 @@ function toggleRepairBlock_(wrapId, on) {
   if (el) el.classList.toggle('hidden', !on);
 }
 
-// Isi fd dengan nilai bersih. active=false -> dikosongkan (dikirim '' supaya backend ikut membersihkan data lama).
 function applyRepairFields_(fd, active) {
   fd.tunggu_respon = active && isTungguRespon_(fd.tunggu_respon) ? 'Ya' : '';
   fd.teknisi_manual = active ? String(fd.teknisi_manual || '').trim() : '';
   return fd;
 }
 
-// Badge + teknisi untuk sel status di tabel (hanya bila alat sedang dalam perbaikan).
 function repairBadgesHtml_(a) {
   if (!a || !isPerbaikanStatus_(a.status_operasional)) return '';
   const tunggu = isTungguRespon_(a.tunggu_respon) ? ` <span class="badge badge-warn">${esc(TUNGGU_RESPON_LABEL)}</span>` : '';
@@ -1965,11 +1963,10 @@ function todayIso() {
 function addMonthsIso(iso, n) {
   const [y, m, d] = iso.split('-').map(Number);
   const dt = new Date(y, m - 1 + n, d);
-  if (dt.getDate() !== d) dt.setDate(0);   // 31 Jan + 1 bulan -> akhir Feb
+  if (dt.getDate() !== d) dt.setDate(0);
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
-// Baris terbaru per asset_id berdasarkan kolom tanggal (ISO).
 function latestByAsset(list, dateKey) {
   const out = {};
   list.forEach(x => {
@@ -1979,7 +1976,6 @@ function latestByAsset(list, dateKey) {
   return out;
 }
 
-// Cermin ACTION_PERMISSIONS di backend: kunci pertama yang kolomnya ADA di ROLES dipakai.
 const ACTION_PERMS = {
   createAsset: ['can_create_asset', 'can_create'],
   updateAsset: ['can_edit'],
@@ -2007,7 +2003,7 @@ function can(action) {
 function isAdmin() {
   const role = (STATE.user && STATE.user.role) || {};
   if (role.can_manage_users !== undefined) return isTrue(role.can_manage_users);
-  return String(role.role_id) === 'ROL-01';   // sama dengan LEGACY_ADMIN_ROLE_ID di backend
+  return String(role.role_id) === 'ROL-01';
 }
 
 function applyPermissions() {
@@ -2071,7 +2067,6 @@ function formShell(id, body, submitLabel) {
     <button type="submit" class="btn btn-primary btn-block">${esc(submitLabel || 'Simpan')}</button></form>`;
 }
 
-// Pasang handler submit: build(fd) -> payload yang dikirim ke apiCall (default { data: fd }).
 function bindForm(formId, action, build) {
   const form = document.getElementById(formId);
   form.addEventListener('submit', async e => {
@@ -2083,7 +2078,7 @@ function bindForm(formId, action, build) {
     const showErr = msg => { errBox.textContent = msg; errBox.classList.remove('hidden'); releaseBusyButtons(); };
     try {
       const payload = build ? await build(fd) : { data: fd };
-      if (payload === null) { releaseBusyButtons(); return; }   // build sudah menampilkan error
+      if (payload === null) { releaseBusyButtons(); return; }
       const res = await apiCall(action, payload);
       if (!res.success) {
         if (res.must_change_password) return;
@@ -2153,9 +2148,8 @@ function openAssetFormModal(assetId) {
   openModal(a ? `Edit Alat — ${a.asset_id}` : 'Tambah Alat Baru', formShell('formAsset', body, a ? 'Simpan Perubahan' : 'Simpan Alat'));
   const form = document.getElementById('formAsset');
   if (statusLocked) {
-    form.elements.status_operasional.disabled = true;   // status diatur lewat alur peminjaman
+    form.elements.status_operasional.disabled = true;
   }
-  // v13: "Tunggu Respon" + Teknisi hanya muncul saat status = Dalam Perbaikan.
   form.elements.status_operasional.addEventListener('change', e => {
     toggleRepairBlock_('assetRepairWrap', isPerbaikanStatus_(e.target.value));
   });
@@ -2194,8 +2188,8 @@ function openAssetDetailModal(assetId) {
   openModal(`Detail Alat — ${a.asset_id}`, `
     <dl class="detail-grid">${rows.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>
     <div class="modal-actions">
-      ${can('updateAsset') ? '<button class="btn btn-primary btn-sm" id="btnDetailEdit">Edit</button>' : ''}
-      ${can('deactivateAsset') ? '<button class="btn btn-danger btn-sm" id="btnDetailDeactivate">Nonaktifkan</button>' : ''}
+      ${can('updateAsset') ? '<button type="button" class="btn btn-primary btn-sm" id="btnDetailEdit">Edit</button>' : ''}
+      ${can('deactivateAsset') ? '<button type="button" class="btn btn-danger btn-sm" id="btnDetailDeactivate">Nonaktifkan</button>' : ''}
     </div>`);
   const edit = document.getElementById('btnDetailEdit');
   if (edit) edit.addEventListener('click', () => openAssetFormModal(assetId));
@@ -2273,9 +2267,7 @@ function openMaintenanceModal(presetAssetId) {
     ${field('URL Dokumentasi', 'dokumentasi_url', { type: 'url', hint: 'Opsional. Diabaikan bila foto/video diunggah di atas.' })}
   `;
   openModal('Laporan / Jadwal Maintenance', formShell('formMnt', body));
-  // Input foto/video (media-client.js): validasi video maks. 10 detik + kompres otomatis.
   const mediaCtl = window.AAMSMedia ? AAMSMedia.mount(document.getElementById('mntMediaSlot')) : null;
-  // v13: "Tunggu Respon" + Teknisi (manual) hanya saat Status Perbaikan = "Dalam perbaikan".
   const mntForm = document.getElementById('formMnt');
   mntForm.elements.status_perbaikan.addEventListener('change', e => {
     toggleRepairBlock_('mntRepairWrap', isPerbaikanStatus_(e.target.value));
@@ -2447,9 +2439,9 @@ function renderUsersTable() {
       <td>${esc(u.unit_tugas || '-')}</td>
       <td><span class="badge ${active ? 'badge-success' : 'badge-danger'}">${esc(u.status_aktif || '-')}</span></td>
       <td>
-        <button class="btn btn-secondary btn-sm" onclick="openResetPasswordModal('${esc(u.user_id)}')">Reset Password</button>
-        ${isSelf ? '' : `<button class="btn ${active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleUserStatus('${esc(u.user_id)}', ${active ? 'false' : 'true'})">${active ? 'Nonaktifkan' : 'Aktifkan'}</button>`}
-        ${isSelf ? '' : `<button class="btn btn-danger btn-sm" onclick="removeUserAccount('${esc(u.user_id)}')">Hapus</button>`}
+        <button type="button" class="btn btn-secondary btn-sm" data-user-act="reset" data-id="${esc(u.user_id)}">Reset Password</button>
+        ${isSelf ? '' : `<button type="button" class="btn ${active ? 'btn-danger' : 'btn-primary'} btn-sm" data-user-act="toggle" data-id="${esc(u.user_id)}" data-activate="${active ? '0' : '1'}">${active ? 'Nonaktifkan' : 'Aktifkan'}</button>`}
+        ${isSelf ? '' : `<button type="button" class="btn btn-danger btn-sm" data-user-act="remove" data-id="${esc(u.user_id)}">Hapus</button>`}
       </td>
     </tr>`;
   }).join('') : '<tr><td colspan="6" class="empty-row">Tidak ada user yang cocok.</td></tr>';
@@ -2508,7 +2500,6 @@ function openResetPasswordModal(userId) {
   });
 }
 
-// Pilihan Unit Tugas: Instalasi Anestesi + nama lokasi + unit yang sudah dipakai user lain (tanpa duplikat).
 function unitTugasChoices() {
   const names = ['Instalasi Anestesi']
     .concat(STATE.data.locations.map(l => l.nama_lokasi))
@@ -2545,8 +2536,8 @@ function renderLocationsAdminTable() {
       <td>${esc(l.location_id)}</td>
       <td>${count}</td>
       <td>
-        <button class="btn btn-secondary btn-sm" onclick="openLocationModal('${esc(l.location_id)}')">Ubah</button>
-        <button class="btn btn-danger btn-sm" onclick="removeLocation('${esc(l.location_id)}')">Hapus</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-loc-act="edit" data-id="${esc(l.location_id)}">Ubah</button>
+        <button type="button" class="btn btn-danger btn-sm" data-loc-act="remove" data-id="${esc(l.location_id)}">Hapus</button>
       </td>
     </tr>`;
   }).join('') : '<tr><td colspan="4" class="empty-row">Tidak ada lokasi yang cocok.</td></tr>';
@@ -2623,9 +2614,8 @@ async function toggleUserStatus(userId, activate) {
 // ==========================================
 
 const EXPORT_MAP = { ASSETS: 'assets', CALIBRATION: 'calibrations', MAINTENANCE: 'maintenances', REQUIREMENTS: 'requirements' };
-const EXPORT_HIDDEN_COLS = ['public_token', 'harga_pengadaan', 'biaya_perbaikan'];   // token rahasia QR + kolom biaya/harga tidak ikut diekspor
+const EXPORT_HIDDEN_COLS = ['public_token', 'harga_pengadaan', 'biaya_perbaikan'];
 
-// Buang kolom tersembunyi dari tabel export (berlaku juga bila server lama masih mengirimnya).
 function stripHiddenExportCols_(table) {
   const keep = [];
   table.headers.forEach((h, i) => { if (EXPORT_HIDDEN_COLS.indexOf(String(h).trim()) === -1) keep.push(i); });
@@ -2636,13 +2626,11 @@ function stripHiddenExportCols_(table) {
   });
 }
 
-// Ambil isi sheet apa adanya dari server (urutan kolom & seluruh baris sama dengan Google Sheet).
-// Bila server tidak bisa dihubungi, pakai data yang sudah dimuat di aplikasi.
 async function fetchExportTable(sheetName) {
   try {
     const res = await apiCall('getExportData', { data: { sheet: sheetName } });
     if (res && res.success && res.data && res.data.headers.length) return stripHiddenExportCols_(res.data);
-  } catch (err) { /* fallback di bawah */ }
+  } catch (err) { /* fallback */ }
   const objs = STATE.data[EXPORT_MAP[sheetName]] || [];
   if (!objs.length) return null;
   const headers = Object.keys(objs[0]).filter(h => EXPORT_HIDDEN_COLS.indexOf(h) === -1);
@@ -2651,7 +2639,6 @@ async function fetchExportTable(sheetName) {
 
 const EXPORT_DATE_HEADER = /^(tanggal_|tgl_|jadwal_)|_at$|^last_login$/i;
 
-// Ubah teks yyyy-MM-dd (atau yyyy-MM-dd HH:mm[:ss]) menjadi nomor seri tanggal Excel.
 function excelDateSerial(str) {
   const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(String(str).trim());
   if (!m) return null;
@@ -2671,7 +2658,7 @@ function buildExportSheet(table) {
   rows.forEach((row, r) => {
     headers.forEach((h, c) => {
       let v = row[c];
-      if (v === undefined || v === null || v === '') return;       // sel kosong tetap kosong
+      if (v === undefined || v === null || v === '') return;
       const ref = XLSX.utils.encode_cell({ r: r + 1, c });
       let len;
       if (typeof v === 'number') {
@@ -2684,7 +2671,7 @@ function buildExportSheet(table) {
         v = String(v);
         const d = EXPORT_DATE_HEADER.test(h) ? excelDateSerial(v) : null;
         if (d) { ws[ref] = { t: 'n', v: d.serial, z: d.fmt }; len = d.fmt.length; }
-        else { ws[ref] = { t: 's', v }; len = Math.min(v.length, 60); }   // teks tetap teks (ID, NIP, no. seri)
+        else { ws[ref] = { t: 's', v }; len = Math.min(v.length, 60); }
       }
       if (len > widths[c]) widths[c] = len;
     });
@@ -2696,10 +2683,9 @@ function buildExportSheet(table) {
   return ws;
 }
 
-let EXPORT_PREVIEW = null;          // { table, sheetName, filename } untuk jendela pratinjau yang sedang terbuka
-const EXPORT_PREVIEW_ROWS = 100;    // jumlah baris yang ditampilkan di pratinjau (file hasil tetap memuat semua baris)
+let EXPORT_PREVIEW = null;
+const EXPORT_PREVIEW_ROWS = 100;
 
-// Tombol di menu Laporan: ambil data, lalu tampilkan pratinjau. Unduh/cetak dilakukan dari pratinjau.
 async function exportSheetReport(sheetName, fmt, filename) {
   showToast('Menyiapkan pratinjau...', 'warning', 1500);
   const table = await fetchExportTable(sheetName);
@@ -2760,3 +2746,4 @@ function printExportPdf() {
   w.focus();
   setTimeout(() => w.print(), 400);
 }
+```[cite: 6, 7]
