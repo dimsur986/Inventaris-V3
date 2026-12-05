@@ -25,7 +25,7 @@
  *     Landing QR publik TIDAK diubah.
  */
 
-const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbxQ3Ur9ZbsXVa-fBHl2EvczrJfTnIStk57DjGK_FnwhXHwaRC2LHMMn1rTgj1p6acv7Ow/exec';
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzFRzkrteGyHOXf5hxFLeIE5bHDiuVRbdAB7_0PoSv39HnBOhnAtnO-Pf-fiuQo0P1d/exec';
 
 const API_TIMEOUT_MS = 90000;   // batas tunggu satu request ke Apps Script (upload media bisa lama)
 
