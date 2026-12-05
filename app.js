@@ -25,7 +25,7 @@
  *     Landing QR publik TIDAK diubah.
  */
 
-const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbwzoV2PZZNZyV4rpJHrlvOIHZT3-_rzKE4ipee-FQ-i4ZNDKp5vfLsQjcY0oFbghnXB/exec';
+const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycby7B11O0sqY-0abUydmlgxeinWD1o3mFNPyC9E_dQtt2_Q3WFtb23-AvRIm0Nlm9B_xKQ/exec';
 
 let STATE = {
   token: localStorage.getItem('aams_token') || '',
@@ -535,7 +535,7 @@ function renderDashboard() {
   const activeIds = new Set(STATE.data.assets.map(a => a.asset_id));
   const latestCals = Object.values(latestByAsset(STATE.data.calibrations, 'tanggal_kalibrasi')).filter(c => activeIds.has(c.asset_id));
   const calDue = latestCals.filter(c => CAL_DUE.includes(c.status_kalibrasi)).length;
-  const totalShortage = STATE.data.requirements.reduce((sum, r) => sum + (Number(r.jumlah_kekurangan) || 0), 0);
+  const totalShortage = STATE.data.requirements.reduce((sum, r) => sum + Math.max(0, safeReqNum_(r.jumlah_kekurangan, 0)), 0);
 
   const kpiItems = [
     { label: 'Total Inventaris', val: total, cls: '' },
@@ -568,9 +568,10 @@ function renderDashboard() {
     }
   });
   STATE.data.requirements.forEach(r => {
-    if (Number(r.jumlah_kekurangan) > 0) {
+    const kurang = Math.max(0, safeReqNum_(r.jumlah_kekurangan, 0));
+    if (kurang > 0) {
       alerts.push(`<div class="alert-item">
-        <strong>[Kekurangan ${esc(r.jumlah_kekurangan)} Unit]</strong> ${esc(r.nama_jenis_alat)} di ${esc(getLocationName(r.location_id))}
+        <strong>[Kekurangan ${esc(kurang)} Unit]</strong> ${esc(r.nama_jenis_alat)} di ${esc(getLocationName(r.location_id))}
       </div>`);
     }
   });
@@ -838,19 +839,35 @@ function renderUsageTable() {
   `).join('');
 }
 
+function safeReqNum_(val, fallback = 0) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const s = String(val).trim();
+  if (!s || s.startsWith('#')) return fallback;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function renderRequirementsTable() {
-  document.querySelector('#requirementsTable tbody').innerHTML = STATE.data.requirements.map(r => `
-    <tr>
-      <td>${esc(getLocationName(r.location_id))}</td>
-      <td><strong>${esc(r.nama_jenis_alat)}</strong></td>
-      <td>${esc(r.jumlah_kebutuhan)}</td>
-      <td>${esc(r.jumlah_fisik)}</td>
-      <td>${esc(r.jumlah_layak_tersedia)}</td>
-      <td><span class="badge ${Number(r.jumlah_kekurangan) > 0 ? 'badge-danger' : 'badge-success'}">${esc(r.jumlah_kekurangan)}</span></td>
-      <td>${esc(r.prioritas)}</td>
-      <td>${esc(r.status_approval)}</td>
-    </tr>
-  `).join('');
+  document.querySelector('#requirementsTable tbody').innerHTML = STATE.data.requirements.map(r => {
+    const keb = safeReqNum_(r.jumlah_kebutuhan, 0);
+    const fisik = safeReqNum_(r.jumlah_fisik, 0);
+    const layak = safeReqNum_(r.jumlah_layak_tersedia, 0);
+    const kurang = Math.max(0, safeReqNum_(r.jumlah_kekurangan, keb - layak));
+    const locked = keb === 0 || String(r.status_approval || '').trim().toLowerCase() === 'disetujui';
+
+    return `
+      <tr>
+        <td>${esc(getLocationName(r.location_id))}</td>
+        <td><strong>${esc(r.nama_jenis_alat)}</strong></td>
+        <td>${esc(keb)}</td>
+        <td>${esc(fisik)}</td>
+        <td>${esc(layak)}</td>
+        <td><span class="badge ${kurang > 0 ? 'badge-danger' : 'badge-success'}">${esc(kurang)}</span></td>
+        <td>${esc(r.prioritas)}</td>
+        <td>${esc(r.status_approval)}${locked ? ' <span class="badge badge-info">Terkunci</span>' : ''}</td>
+      </tr>
+    `;
+  }).join('');
 }
 
 // ==========================================
@@ -2373,14 +2390,36 @@ function openRequirementModal() {
     </div>
     ${field('Nama Jenis Alat', 'nama_jenis_alat', { required: true })}
     <div class="form-row">
-      ${field('Jumlah Kebutuhan', 'jumlah_kebutuhan', { type: 'number', value: 1, attrs: 'min="0" step="1"', required: true })}
+      ${field('Jumlah Kebutuhan', 'jumlah_kebutuhan', { type: 'number', value: 0, attrs: 'min="0" step="1"', required: true })}
       ${field('Usulan Pengadaan', 'usulan_pengadaan', { type: 'number', value: 0, attrs: 'min="0" step="1"' })}
     </div>
     ${selectField('Prioritas', 'prioritas', optionsHtml(['Tinggi', 'Sedang', 'Rendah'].map(k => ({ v: k, l: k })), 'Sedang'))}
     ${textareaField('Alasan Kebutuhan', 'alasan_kebutuhan')}
   `;
   openModal('Tetapkan Standar Kebutuhan', formShell('formReq', body));
-  bindForm('formReq', 'saveRequirement');
+  bindForm('formReq', 'saveRequirement', fd => {
+    const keb = Number(fd.jumlah_kebutuhan);
+    const usulan = Number(fd.usulan_pengadaan || 0);
+    if (!Number.isFinite(keb) || keb < 0 || !Number.isInteger(keb)) {
+      const box = document.querySelector('#formReq .form-error');
+      box.textContent = 'Jumlah kebutuhan harus berupa bilangan bulat 0 atau lebih.';
+      box.classList.remove('hidden');
+      return null;
+    }
+    const existing = STATE.data.requirements.find(r =>
+      String(r.location_id) === String(fd.location_id) &&
+      String(r.nama_jenis_alat || '').trim().toLowerCase() === String(fd.nama_jenis_alat || '').trim().toLowerCase()
+    );
+    if (existing && (safeReqNum_(existing.jumlah_kebutuhan, 0) === 0 || String(existing.status_approval || '').trim().toLowerCase() === 'disetujui')) {
+      const box = document.querySelector('#formReq .form-error');
+      box.textContent = 'Standar kebutuhan ini sudah dikunci (kebutuhan 0 atau sudah disetujui) dan tidak dapat diubah.';
+      box.classList.remove('hidden');
+      return null;
+    }
+    fd.jumlah_kebutuhan = keb;
+    fd.usulan_pengadaan = Number.isFinite(usulan) && usulan >= 0 ? Math.trunc(usulan) : 0;
+    return { data: fd };
+  });
 }
 
 // ==========================================
