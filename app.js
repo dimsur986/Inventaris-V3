@@ -2746,4 +2746,3 @@ function printExportPdf() {
   w.focus();
   setTimeout(() => w.print(), 400);
 }
-```[cite: 6, 7]
